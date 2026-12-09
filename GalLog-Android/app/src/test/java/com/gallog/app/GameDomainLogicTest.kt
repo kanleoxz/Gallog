@@ -1,0 +1,101 @@
+package com.gallog.app
+
+import com.gallog.app.data.CharacterRoute
+import com.gallog.app.data.GameDomainLogic
+import com.gallog.app.data.GameEntry
+import com.gallog.app.data.GameStatus
+import com.gallog.app.data.RouteStatus
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GameDomainLogicTest {
+
+    @Test
+    fun applyRouteStatusUpdate_upgradesToAllClearAndDowngradesWhenUnchecked() {
+        val c1 = CharacterRoute(id = "c1", name = "A", status = RouteStatus.CLEARED, clearedDate = "2026-10-01")
+        val c2 = CharacterRoute(id = "c2", name = "B", status = RouteStatus.IN_PROGRESS)
+        val game = GameEntry(
+            id = "g1",
+            title = "测试作",
+            status = GameStatus.PLAYING,
+            characters = listOf(c1, c2)
+        )
+
+        // Complete final route -> becomes ALL_CLEAR
+        val (clearedGame, justCleared) = GameDomainLogic.applyRouteStatusUpdate(
+            game = game,
+            characterId = "c2",
+            newStatus = RouteStatus.CLEARED,
+            today = "2026-12-09"
+        )
+        assertTrue(justCleared)
+        assertEquals(GameStatus.ALL_CLEAR, clearedGame.status)
+        assertEquals("2026-12-09", clearedGame.finishDate)
+        assertEquals("2026-12-09", clearedGame.characters[1].clearedDate)
+
+        // Uncheck one route -> downgrades from ALL_CLEAR back to PLAYING
+        val (reopenedGame, reopenedToast) = GameDomainLogic.applyRouteStatusUpdate(
+            game = clearedGame,
+            characterId = "c2",
+            newStatus = RouteStatus.NOT_STARTED,
+            today = "2026-12-10"
+        )
+        assertFalse(reopenedToast)
+        assertEquals(GameStatus.PLAYING, reopenedGame.status)
+        assertEquals("", reopenedGame.characters[1].clearedDate)
+    }
+
+    @Test
+    fun applyRouteStatusUpdate_movesWishlistToPlaying() {
+        val c1 = CharacterRoute(id = "c1", name = "A", status = RouteStatus.NOT_STARTED)
+        val wishlistGame = GameEntry(
+            id = "g1",
+            title = "想玩作品",
+            status = GameStatus.WISHLIST,
+            characters = listOf(c1)
+        )
+
+        val (updated, _) = GameDomainLogic.applyRouteStatusUpdate(
+            game = wishlistGame,
+            characterId = "c1",
+            newStatus = RouteStatus.IN_PROGRESS,
+            today = "2026-12-09"
+        )
+        assertEquals(GameStatus.PLAYING, updated.status)
+    }
+
+    @Test
+    fun applyAddCharacter_downgradesAllClear() {
+        val cleared = GameEntry(
+            id = "g1",
+            title = "制霸作品",
+            status = GameStatus.ALL_CLEAR,
+            characters = listOf(CharacterRoute(id = "c1", name = "A", status = RouteStatus.CLEARED))
+        )
+        val updated = GameDomainLogic.applyAddCharacter(cleared, CharacterRoute(id = "c2", name = "DLC角色"))
+        assertEquals(2, updated.characters.size)
+        assertEquals(GameStatus.PLAYING, updated.status)
+    }
+
+    @Test
+    fun mergeBackupGames_handlesMergeAndOverwrite() {
+        val local = listOf(
+            GameEntry(id = "a", title = "Local A"),
+            GameEntry(id = "b", title = "Local B")
+        )
+        val incoming = listOf(
+            GameEntry(id = "b", title = "Remote B"),
+            GameEntry(id = "c", title = "Remote C")
+        )
+
+        val merged = GameDomainLogic.mergeBackupGames(local, incoming, merge = true)
+        assertEquals(listOf("c", "a", "b"), merged.map { it.id })
+        assertEquals("Local B", merged.first { it.id == "b" }.title)
+
+        val overwritten = GameDomainLogic.mergeBackupGames(local, incoming, merge = false)
+        assertEquals(listOf("b", "c"), overwritten.map { it.id })
+        assertEquals("Remote B", overwritten.first().title)
+    }
+}

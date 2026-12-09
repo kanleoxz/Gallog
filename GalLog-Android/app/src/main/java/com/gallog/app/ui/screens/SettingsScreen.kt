@@ -2,6 +2,7 @@ package com.gallog.app.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,19 +13,30 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,9 +44,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,6 +57,9 @@ import com.gallog.app.data.AppSettings
 import com.gallog.app.data.DataSourceMode
 import com.gallog.app.ui.components.ShareCardGenerator
 import com.gallog.app.ui.viewmodel.GalLogUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,13 +68,15 @@ import java.util.Locale
 fun SettingsScreen(
     uiState: GalLogUiState,
     onUpdateSettings: (AppSettings) -> Unit,
-    onBuildBackupJson: () -> String,
-    onBuildCsvText: () -> String,
+    onBuildBackupJson: suspend () -> String,
+    onBuildCsvText: suspend () -> String,
     onImportBackupJson: (String, Boolean) -> Unit,
+    onRestoreSamples: () -> Unit,
     onShowToast: (String) -> Unit,
     onClearAll: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val settings = uiState.settings
 
     var nickname by remember(settings.playerNickname) { mutableStateOf(settings.playerNickname) }
@@ -73,13 +92,18 @@ fun SettingsScreen(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(onBuildBackupJson().toByteArray(Charsets.UTF_8))
+            scope.launch {
+                try {
+                    val jsonText = onBuildBackupJson()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(jsonText.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    onShowToast("JSON 备份已保存到本地文件")
+                } catch (e: Exception) {
+                    onShowToast("导出失败：${e.message?.take(30)}")
                 }
-                onShowToast("JSON 备份已保存到本地文件")
-            } catch (e: Exception) {
-                onShowToast("导出失败：${e.message?.take(30)}")
             }
         }
     }
@@ -88,13 +112,18 @@ fun SettingsScreen(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         if (uri != null) {
-            try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(onBuildCsvText().toByteArray(Charsets.UTF_8))
+            scope.launch {
+                try {
+                    val csvText = onBuildCsvText()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(csvText.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    onShowToast("CSV 表格已导出，可用 Excel 打开")
+                } catch (e: Exception) {
+                    onShowToast("导出失败：${e.message?.take(30)}")
                 }
-                onShowToast("CSV 表格已导出，可用 Excel 打开")
-            } catch (e: Exception) {
-                onShowToast("导出失败：${e.message?.take(30)}")
             }
         }
     }
@@ -103,228 +132,99 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                if (!raw.isNullOrBlank()) {
-                    onImportBackupJson(raw, pendingMergeMode)
+            scope.launch {
+                try {
+                    val raw = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }
+                    if (!raw.isNullOrBlank()) {
+                        onImportBackupJson(raw, pendingMergeMode)
+                    }
+                } catch (e: Exception) {
+                    onShowToast("读取文件失败：${e.message?.take(30)}")
                 }
-            } catch (e: Exception) {
-                onShowToast("读取文件失败：${e.message?.take(30)}")
             }
         }
     }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        item {
-            Text(
-                text = "备份、分享与抓取设置",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        // 1. One-click Backup & Export Card
-        item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "一键备份与数据导出",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "所有游戏记录、角色线进度、评价与设置均以标准 JSON 格式存储，换机永不丢失。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { exportJsonLauncher.launch("GalLog_Backup_$dateSuffix.json") },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("保存到本地 JSON", fontSize = 12.sp)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                ShareCardGenerator.shareTextFile(
-                                    context = context,
-                                    fileName = "GalLog_Backup_$dateSuffix.json",
-                                    content = onBuildBackupJson(),
-                                    mimeType = "application/json",
-                                    chooserTitle = "分享 GalLog 完整备份文件"
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("分享备份文件", fontSize = 12.sp)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                pendingMergeMode = true
-                                importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("合并导入备份", fontSize = 12.sp)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                pendingMergeMode = false
-                                importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("覆盖恢复备份", fontSize = 12.sp)
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = { exportCsvLauncher.launch("GalLog_Records_$dateSuffix.csv") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text("导出 Excel / CSV 游玩总表")
-                    }
-                }
+                Text(
+                    text = "设置与备份",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "外观主题、抓取源与本地备份管理",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
+        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-        // 2. 2DFan Scraper Configuration Card
-        item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // 1. Appearance & Personalization
+            item {
+                SettingsGroupCard(
+                    title = "个性化与外观",
+                    icon = Icons.Outlined.Palette
                 ) {
-                    Text(
-                        text = "2DFan 与多源抓取配置",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "默认优先抓取 2DFan；若遇站点域名变更或人机验证，可切换镜像域名或填写浏览器 Cookie，系统也会在必要时自动通过 Bangumi 补全封面与角色头像。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Text("默认数据源", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(DataSourceMode.entries) { mode ->
-                            FilterChip(
-                                selected = defaultSource == mode,
-                                onClick = { defaultSource = mode },
-                                label = { Text(mode.label, fontSize = 11.sp) }
-                            )
-                        }
-                    }
-
-                    Text("快捷选择 2DFan 镜像域名", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("https://2dfan.com", "https://galge.fun", "https://2dfan.org")) { preset ->
-                            FilterChip(
-                                selected = domain == preset,
-                                onClick = { domain = preset },
-                                label = { Text(preset.removePrefix("https://"), fontSize = 11.sp) }
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = domain,
-                        onValueChange = { domain = it },
-                        label = { Text("2DFan 自定义域名") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = cookie,
-                        onValueChange = { cookie = it },
-                        label = { Text("2DFan Cookie（选填，用于绕过登录/验证）") },
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Button(
-                        onClick = {
-                            onUpdateSettings(
-                                settings.copy(
-                                    playerNickname = nickname.ifBlank { "Galgame 旅人" },
-                                    twoDFanDomain = domain.trim().ifBlank { "https://2dfan.com" },
-                                    twoDFanCookie = cookie.trim(),
-                                    defaultSource = defaultSource
-                                )
-                            )
-                        },
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("保存抓取与个人配置")
+                        OutlinedTextField(
+                            value = nickname,
+                            onValueChange = { nickname = it },
+                            label = { Text("玩家昵称") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                onUpdateSettings(
+                                    settings.copy(playerNickname = nickname.trim().ifBlank { "Galgame 旅人" })
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("保存")
+                        }
                     }
-                }
-            }
-        }
 
-        // 3. Appearance & Personalization Card
-        item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "个性化与外观",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    OutlinedTextField(
-                        value = nickname,
-                        onValueChange = { nickname = it },
-                        label = { Text("玩家昵称（显示在看板与分享海报）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
-                            Text("深色夜间模式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "深夜推图护眼主题",
+                                text = "深色夜间模式",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "柔和炭黑主题，夜间推图更护眼",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -338,32 +238,222 @@ fun SettingsScreen(
                     }
                 }
             }
-        }
 
-        // 4. Danger Zone
-        item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            // 2. Backup & Export
+            item {
+                SettingsGroupCard(
+                    title = "备份与导出",
+                    icon = Icons.Outlined.SaveAlt
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("清空所有游戏数据", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
-                        Text(
-                            "移除示例或全部记录（建议先导出备份）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Text(
+                        text = "所有游戏记录、角色线进度与设置均以标准 JSON 格式存储，换机不丢失。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { exportJsonLauncher.launch("GalLog_Backup_$dateSuffix.json") },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Text("保存 JSON", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val jsonText = onBuildBackupJson()
+                                    ShareCardGenerator.shareTextFile(
+                                        context = context,
+                                        fileName = "GalLog_Backup_$dateSuffix.json",
+                                        content = jsonText,
+                                        mimeType = "application/json",
+                                        chooserTitle = "分享 GalLog 完整备份文件"
+                                    ).onFailure {
+                                        onShowToast("分享失败：${it.message?.take(30)}")
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Text("分享备份", fontSize = 12.sp)
+                        }
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    TextButton(onClick = { showClearConfirm = true }) {
-                        Text("清空", color = MaterialTheme.colorScheme.error)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                pendingMergeMode = true
+                                importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Text("合并导入", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                pendingMergeMode = false
+                                importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Text("覆盖恢复", fontSize = 12.sp)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { exportCsvLauncher.launch("GalLog_Records_$dateSuffix.csv") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text("导出 Excel / CSV 游玩总表")
+                    }
+                }
+            }
+
+            // 3. Scraper Configuration
+            item {
+                SettingsGroupCard(
+                    title = "多源抓取配置",
+                    icon = Icons.Outlined.CloudSync
+                ) {
+                    Text(
+                        text = "默认优先抓取 2DFan；若遇站点域名变更或防护验证，可切换镜像域名或填写 Cookie，并在需要时自动通过 Bangumi 补全封面与角色头像。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Text("默认数据源", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(DataSourceMode.entries) { mode ->
+                            val selected = defaultSource == mode
+                            FilterChip(
+                                selected = selected,
+                                onClick = { defaultSource = mode },
+                                label = { Text(mode.label, fontSize = 11.sp) },
+                                shape = RoundedCornerShape(8.dp),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            )
+                        }
+                    }
+
+                    Text("2DFan 镜像域名", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("https://2dfan.com", "https://galge.fun", "https://2dfan.org")) { preset ->
+                            val selected = domain == preset
+                            FilterChip(
+                                selected = selected,
+                                onClick = { domain = preset },
+                                label = { Text(preset.removePrefix("https://"), fontSize = 11.sp) },
+                                shape = RoundedCornerShape(8.dp),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = domain,
+                        onValueChange = { domain = it },
+                        label = { Text("自定义域名") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = cookie,
+                        onValueChange = { cookie = it },
+                        label = { Text("2DFan Cookie（选填）") },
+                        maxLines = 3,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Button(
+                        onClick = {
+                            onUpdateSettings(
+                                settings.copy(
+                                    playerNickname = nickname.trim().ifBlank { "Galgame 旅人" },
+                                    twoDFanDomain = domain.trim().ifBlank { "https://2dfan.com" },
+                                    twoDFanCookie = cookie.replace(Regex("[\\r\\n]+"), " ").trim(),
+                                    defaultSource = defaultSource
+                                )
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text("保存抓取与个人配置")
+                    }
+                }
+            }
+
+            // 4. Data Management
+            item {
+                SettingsGroupCard(
+                    title = "数据管理",
+                    icon = Icons.Outlined.DeleteOutline
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("恢复示例作品", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = "重新补充内置示例作品，不会覆盖已有记录",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        TextButton(onClick = onRestoreSamples) {
+                            Text("恢复")
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "清空所有游戏数据",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = "移除所有记录（建议先导出 JSON 备份）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        TextButton(onClick = { showClearConfirm = true }) {
+                            Text("清空", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
@@ -374,7 +464,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("确认清空游戏库？") },
-            text = { Text("此操作会删除本地所有游戏和角色进度记录，建议先点击上方「保存到本地 JSON」做好备份。") },
+            text = { Text("此操作会删除本地所有游戏和角色进度记录，建议先点击上方「保存 JSON」做好备份。") },
             confirmButton = {
                 TextButton(onClick = {
                     showClearConfirm = false
@@ -385,5 +475,40 @@ fun SettingsScreen(
                 TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
             }
         )
+    }
+}
+
+@Composable
+private fun SettingsGroupCard(
+    title: String,
+    icon: ImageVector,
+    content: @Composable () -> Unit
+) {
+    OutlinedCard(
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            content()
+        }
     }
 }

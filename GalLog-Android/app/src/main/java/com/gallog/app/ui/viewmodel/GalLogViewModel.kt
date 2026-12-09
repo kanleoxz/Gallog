@@ -7,17 +7,22 @@ import com.gallog.app.data.AppSettings
 import com.gallog.app.data.BackupPayload
 import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.DataSourceMode
+import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.LocalRepository
 import com.gallog.app.data.RouteStatus
 import com.gallog.app.data.ScraperService
 import com.gallog.app.data.SearchCandidate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class SortOption(val label: String) {
     UPDATED_DESC("最近更新"),
@@ -27,6 +32,7 @@ enum class SortOption(val label: String) {
 }
 
 data class GalLogUiState(
+    val isLoading: Boolean = true,
     val games: List<GameEntry> = emptyList(),
     val settings: AppSettings = AppSettings(),
     val selectedStatusFilter: GameStatus? = null,
@@ -39,6 +45,9 @@ data class GalLogUiState(
     val onlineStatusMessage: String = "",
     val toastMessage: String? = null
 ) {
+    val hasActiveFilters: Boolean
+        get() = selectedStatusFilter != null || selectedTagFilter != null || searchQuery.isNotBlank()
+
     val allTags: List<String>
         get() = games.flatMap { it.tags }.groupingBy { it }.eachCount()
             .entries.sortedByDescending { it.value }.map { it.key }
@@ -74,15 +83,30 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
     private val _uiState = MutableStateFlow(GalLogUiState())
     val uiState: StateFlow<GalLogUiState> = _uiState.asStateFlow()
 
+    private val persistChannel = Channel<BackupPayload>(Channel.CONFLATED)
+    private var searchJob: Job? = null
+
     init {
-        val loaded = repository.loadState()
-        _uiState.update {
-            it.copy(games = loaded.games, settings = loaded.settings)
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = repository.loadState()
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    games = loaded.games,
+                    settings = loaded.settings
+                )
+            }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            for (payload in persistChannel) {
+                repository.saveState(payload)
+            }
         }
     }
 
     private fun persist(games: List<GameEntry>, settings: AppSettings) {
-        repository.saveState(
+        persistChannel.trySend(
             BackupPayload(
                 version = 1,
                 exportedAt = repository.todayString(),
@@ -118,12 +142,23 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(sortOption = option) }
     }
 
+    fun resetFilters() {
+        _uiState.update {
+            it.copy(
+                selectedStatusFilter = null,
+                selectedTagFilter = null,
+                searchQuery = ""
+            )
+        }
+    }
+
     fun getGameById(id: String): GameEntry? {
         return _uiState.value.games.find { it.id == id }
     }
 
     fun searchOnline(keyword: String, mode: DataSourceMode) {
-        viewModelScope.launch {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isSearchingOnline = true,
@@ -143,6 +178,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearOnlineSearch() {
+        searchJob?.cancel()
         _uiState.update {
             it.copy(
                 onlineCandidates = emptyList(),
@@ -158,20 +194,27 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(isFetchingDetail = true, onlineStatusMessage = "正在拉取封面、简介与角色信息...")
             }
-            val entry = scraper.fetchFullGameDetails(candidate, _uiState.value.settings).copy(
-                startDate = repository.todayString(),
-                updatedAt = System.currentTimeMillis()
-            )
-            addOrUpdateGame(entry)
-            _uiState.update {
-                it.copy(
-                    isFetchingDetail = false,
-                    onlineCandidates = emptyList(),
-                    onlineStatusMessage = "",
-                    toastMessage = "已添加「${entry.title}」（含 ${entry.characters.size} 名角色）"
+            try {
+                val entry = scraper.fetchFullGameDetails(candidate, _uiState.value.settings).copy(
+                    startDate = repository.todayString(),
+                    updatedAt = System.currentTimeMillis()
                 )
+                addOrUpdateGame(entry)
+                _uiState.update {
+                    it.copy(
+                        onlineCandidates = emptyList(),
+                        onlineStatusMessage = "",
+                        toastMessage = "已添加「${entry.title}」（含 ${entry.characters.size} 名角色）"
+                    )
+                }
+                onAdded(entry.id)
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(onlineStatusMessage = "抓取详情失败：${e.message?.take(40) ?: "请重试"}")
+                }
+            } finally {
+                _uiState.update { it.copy(isFetchingDetail = false) }
             }
-            onAdded(entry.id)
         }
     }
 
@@ -214,29 +257,14 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
     fun updateRouteStatus(gameId: String, characterId: String, newStatus: RouteStatus) {
         val game = getGameById(gameId) ?: return
         val today = repository.todayString()
-        val updatedChars = game.characters.map { ch ->
-            if (ch.id == characterId) {
-                ch.copy(
-                    status = newStatus,
-                    clearedDate = if (newStatus == RouteStatus.CLEARED) ch.clearedDate.ifBlank { today } else ""
-                )
-            } else ch
-        }
-        val allCleared = updatedChars.isNotEmpty() && updatedChars.all { it.status == RouteStatus.CLEARED }
-        val newGameStatus = when {
-            allCleared -> GameStatus.ALL_CLEAR
-            newStatus == RouteStatus.IN_PROGRESS && game.status == GameStatus.WISHLIST -> GameStatus.PLAYING
-            else -> game.status
-        }
-        val newFinishDate = if (allCleared && game.finishDate.isBlank()) today else game.finishDate
-        addOrUpdateGame(
-            game.copy(
-                characters = updatedChars,
-                status = newGameStatus,
-                finishDate = newFinishDate
-            )
+        val (updatedGame, justAllClear) = GameDomainLogic.applyRouteStatusUpdate(
+            game = game,
+            characterId = characterId,
+            newStatus = newStatus,
+            today = today
         )
-        if (allCleared) {
+        addOrUpdateGame(updatedGame)
+        if (justAllClear) {
             showToast("恭喜！《${game.title}》全线制霸达成！")
         }
     }
@@ -266,7 +294,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             role = role.trim().ifBlank { "女主角" },
             description = desc.trim()
         )
-        addOrUpdateGame(game.copy(characters = game.characters + newChar))
+        addOrUpdateGame(GameDomainLogic.applyAddCharacter(game, newChar))
         showToast("已添加角色「${newChar.name}」")
     }
 
@@ -282,9 +310,9 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun buildBackupJson(): String {
+    suspend fun buildBackupJson(): String = withContext(Dispatchers.Default) {
         val state = _uiState.value
-        return repository.serializeBackup(
+        repository.serializeBackup(
             BackupPayload(
                 version = 1,
                 exportedAt = repository.timestampString(),
@@ -294,21 +322,15 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun buildCsvText(): String {
-        return repository.exportCsv(_uiState.value.games)
+    suspend fun buildCsvText(): String = withContext(Dispatchers.Default) {
+        repository.exportCsv(_uiState.value.games)
     }
 
     fun importBackupJson(rawJson: String, merge: Boolean) {
         try {
             val payload = repository.parseBackup(rawJson)
             _uiState.update { state ->
-                val finalGames = if (merge) {
-                    val existingIds = state.games.map { it.id }.toSet()
-                    val incoming = payload.games.filterNot { it.id in existingIds }
-                    incoming + state.games
-                } else {
-                    payload.games
-                }
+                val finalGames = GameDomainLogic.mergeBackupGames(state.games, payload.games, merge)
                 val finalSettings = if (merge) state.settings else payload.settings
                 persist(finalGames, finalSettings)
                 state.copy(
@@ -322,6 +344,20 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             }
         } catch (e: Exception) {
             showToast("备份文件解析失败：${e.message?.take(40) ?: "格式错误"}")
+        }
+    }
+
+    fun restoreSampleGames() {
+        val samples = repository.createSampleGamesList()
+        _uiState.update { state ->
+            val existingTitles = state.games.map { it.title }.toSet()
+            val toAdd = samples.filterNot { it.title in existingTitles }
+            val finalGames = if (toAdd.isEmpty()) state.games else state.games + toAdd
+            persist(finalGames, state.settings)
+            state.copy(
+                games = finalGames,
+                toastMessage = if (toAdd.isEmpty()) "示例作品已在库中" else "已补充 ${toAdd.size} 部示例作品"
+            )
         }
     }
 

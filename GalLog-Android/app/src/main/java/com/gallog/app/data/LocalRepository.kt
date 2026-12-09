@@ -3,12 +3,16 @@ package com.gallog.app.data
 import android.content.Context
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class LocalRepository(private val context: Context) {
+class LocalRepository(private val storageDir: File) {
+
+    constructor(context: Context) : this(context.filesDir)
 
     private val json = Json {
         prettyPrint = true
@@ -17,8 +21,9 @@ class LocalRepository(private val context: Context) {
     }
 
     private val dbFile: File
-        get() = File(context.filesDir, "gallog_database_v1.json")
+        get() = File(storageDir, "gallog_database_v1.json")
 
+    @Synchronized
     fun loadState(): BackupPayload {
         if (!dbFile.exists()) {
             val initial = BackupPayload(
@@ -38,14 +43,19 @@ class LocalRepository(private val context: Context) {
         }
     }
 
+    @Synchronized
     fun saveState(payload: BackupPayload) {
-        val tempFile = File(context.filesDir, "gallog_database_v1.tmp")
+        storageDir.mkdirs()
+        val tempFile = File(storageDir, "gallog_database_v1.tmp")
         val content = json.encodeToString(payload.copy(exportedAt = todayString()))
         tempFile.writeText(content, Charsets.UTF_8)
         if (dbFile.exists()) {
             dbFile.delete()
         }
-        tempFile.renameTo(dbFile)
+        if (!tempFile.renameTo(dbFile)) {
+            tempFile.copyTo(dbFile, overwrite = true)
+            tempFile.delete()
+        }
     }
 
     fun serializeBackup(payload: BackupPayload): String {
@@ -53,7 +63,15 @@ class LocalRepository(private val context: Context) {
     }
 
     fun parseBackup(rawJson: String): BackupPayload {
-        return json.decodeFromString<BackupPayload>(rawJson)
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) {
+            throw IllegalArgumentException("备份文件内容为空")
+        }
+        val element = json.parseToJsonElement(trimmed)
+        if (element !is JsonObject || element["games"] !is JsonArray) {
+            throw IllegalArgumentException("无效的 GalLog 备份格式：缺少 games 列表")
+        }
+        return json.decodeFromString<BackupPayload>(trimmed)
     }
 
     fun exportCsv(games: List<GameEntry>): String {
@@ -78,7 +96,7 @@ class LocalRepository(private val context: Context) {
                 g.tags.joinToString("/"),
                 g.finishDate,
                 g.sourceName,
-                g.review.replace("\n", " ")
+                g.review.replace(Regex("[\\r\\n]+"), " ").trim()
             ).joinToString(",") { cell ->
                 "\"${cell.replace("\"", "\"\"")}\""
             }
@@ -88,12 +106,14 @@ class LocalRepository(private val context: Context) {
     }
 
     fun todayString(): String {
-        return SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
     }
 
     fun timestampString(): String {
-        return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+        return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
     }
+
+    fun createSampleGamesList(): List<GameEntry> = createSampleGames()
 
     private fun createSampleGames(): List<GameEntry> {
         return listOf(
@@ -254,8 +274,8 @@ class LocalRepository(private val context: Context) {
                         cv = "岭内智美",
                         role = "女主角",
                         description = "拉着行李箱寻找海盗船的不可思议少女。",
-                        status = RouteStatus.CLEARED,
-                        clearedDate = "2026-10-21"
+                        status = RouteStatus.IN_PROGRESS,
+                        note = "准备开启真结局前再重温一遍海盗船路线。"
                     ),
                     CharacterRoute(
                         name = "加藤羽未 / ALKA",

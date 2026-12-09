@@ -1,6 +1,8 @@
 package com.gallog.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,20 +21,30 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
+import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Favorite
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -50,20 +62,26 @@ import com.gallog.app.ui.components.PieSlice
 import com.gallog.app.ui.components.RatingBarChart
 import com.gallog.app.ui.components.ShareCardGenerator
 import com.gallog.app.ui.components.StatusDonutChart
-import com.gallog.app.ui.theme.AmberGold
-import com.gallog.app.ui.theme.MintTeal
-import com.gallog.app.ui.theme.SakuraPink
-import com.gallog.app.ui.theme.TwilightIndigo
+import com.gallog.app.ui.theme.GoogleAmber
+import com.gallog.app.ui.theme.GoogleBlue
+import com.gallog.app.ui.theme.GoogleGreen
+import com.gallog.app.ui.theme.GoogleRed
 import com.gallog.app.ui.viewmodel.GalLogUiState
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
 @Composable
-fun DashboardScreen(uiState: GalLogUiState) {
+fun DashboardScreen(
+    uiState: GalLogUiState,
+    onShowToast: (String) -> Unit
+) {
     val context = LocalContext.current
-    val games = uiState.games
+    val scope = rememberCoroutineScope()
+    var isSharing by remember { mutableStateOf(false) }
 
+    val games = uiState.games
     val totalGames = games.size
     val clearedGames = games.count { it.status == GameStatus.CLEARED || it.status == GameStatus.ALL_CLEAR }
     val totalClearedRoutes = games.sumOf { it.clearedRouteCount }
@@ -117,206 +135,272 @@ fun DashboardScreen(uiState: GalLogUiState) {
         g.characters.filter { it.isFavorite }.map { ch -> Pair(g.title, ch) }
     }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        // Hero Banner + Share Poster Button
-        item {
-            Box(
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(SakuraPink, TwilightIndigo)
-                        )
-                    )
-                    .padding(18.dp)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                Column {
-                    Text(
-                        text = "${uiState.settings.playerNickname} 的数据看板",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "平均评分 ${String.format(Locale.US, "%.1f", avgRating)} 分 · 全线攻略率 ${if (totalRoutes == 0) 0 else (totalClearedRoutes * 100 / totalRoutes)}%",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.9f)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = {
-                            ShareCardGenerator.shareDashboardPoster(
-                                context,
-                                uiState.settings.playerNickname,
-                                games
-                            )
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = SakuraPink
-                        ),
-                        shape = RoundedCornerShape(14.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = uiState.settings.playerNickname.take(1).ifBlank { "G" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "${uiState.settings.playerNickname} 的数据概览",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "均分 ${String.format(Locale.US, "%.1f", avgRating)} · 全线攻略率 ${if (totalRoutes == 0) 0 else (totalClearedRoutes * 100 / totalRoutes)}%",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    FilledTonalButton(
+                        enabled = !isSharing && games.isNotEmpty(),
+                        onClick = {
+                            isSharing = true
+                            scope.launch {
+                                val res = ShareCardGenerator.shareDashboardPoster(
+                                    context = context,
+                                    nickname = uiState.settings.playerNickname,
+                                    games = games
+                                )
+                                isSharing = false
+                                res.onFailure {
+                                    onShowToast("分享海报失败：${it.message?.take(30) ?: "请重试"}")
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(20.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("一键生成并分享统计海报", fontWeight = FontWeight.Bold)
+                        Text(if (isSharing) "生成中" else "海报", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
         }
+        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-        // KPI Grid 2x2
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    KpiCard("收录作品", "$totalGames 部", SakuraPink, Modifier.weight(1f))
-                    KpiCard("已通关 / 制霸", "$clearedGames 部", MintTeal, Modifier.weight(1f))
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    KpiCard("已通角色线", "$totalClearedRoutes 条", TwilightIndigo, Modifier.weight(1f))
-                    KpiCard(
-                        "累计推图时长",
-                        String.format(Locale.US, "%.1f h", totalHours),
-                        AmberGold,
-                        Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-
-        // Donut Chart: Status Breakdown
-        item {
-            DashboardSectionCard(title = "游玩状态分布") {
-                StatusDonutChart(
-                    slices = statusSlices,
-                    centerLabel = "部作品",
-                    centerValue = totalGames.toString()
-                )
-            }
-        }
-
-        // Bar Chart: Rating Distribution
-        item {
-            DashboardSectionCard(title = "个人评分分布") {
-                RatingBarChart(
-                    buckets = ratingBuckets,
-                    barColor = SakuraPink
-                )
-            }
-        }
-
-        // Monthly Cleared Routes Trend
-        item {
-            DashboardSectionCard(title = "近 6 个月角色线通关趋势") {
-                MonthlyTrendChart(
-                    points = monthlyPoints,
-                    lineColor = TwilightIndigo
-                )
-            }
-        }
-
-        // 4-Dimension Radar Chart
-        item {
-            DashboardSectionCard(title = "四维评分偏好雷达") {
-                FourDimensionRadarChart(
-                    story = avgStory,
-                    art = avgArt,
-                    music = avgMusic,
-                    character = avgChar,
-                    accentColor = SakuraPink
-                )
-            }
-        }
-
-        // Top Brands & Tags
-        if (topBrands.isNotEmpty()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             item {
-                DashboardSectionCard(title = "最常推的开发社团 TOP 5") {
-                    val maxB = topBrands.first().value
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        topBrands.forEach { (brand, count) ->
-                            HorizontalRankBar(brand, count, maxB, TwilightIndigo)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        KpiCard(
+                            label = "收录作品",
+                            value = "$totalGames 部",
+                            accent = GoogleBlue,
+                            icon = Icons.Outlined.AutoStories,
+                            modifier = Modifier.weight(1f)
+                        )
+                        KpiCard(
+                            label = "已通关 / 制霸",
+                            value = "$clearedGames 部",
+                            accent = GoogleGreen,
+                            icon = Icons.Outlined.CheckCircle,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        KpiCard(
+                            label = "已通角色线",
+                            value = "$totalClearedRoutes 条",
+                            accent = GoogleRed,
+                            icon = Icons.Outlined.Favorite,
+                            modifier = Modifier.weight(1f)
+                        )
+                        KpiCard(
+                            label = "累计推图时长",
+                            value = String.format(Locale.US, "%.1f h", totalHours),
+                            accent = GoogleAmber,
+                            icon = Icons.Outlined.Schedule,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            if (games.isEmpty()) {
+                item {
+                    OutlinedCard(
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Text(
+                            text = "暂无作品数据，先在「作品库」中添加几部游戏后即可生成可视化图表与游玩报告。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+            } else {
+                item {
+                    DashboardSectionCard(title = "游玩状态分布") {
+                        StatusDonutChart(
+                            slices = statusSlices,
+                            centerLabel = "部作品",
+                            centerValue = totalGames.toString()
+                        )
+                    }
+                }
+
+                item {
+                    DashboardSectionCard(title = "个人评分分布") {
+                        RatingBarChart(
+                            buckets = ratingBuckets,
+                            barColor = GoogleBlue
+                        )
+                    }
+                }
+
+                item {
+                    DashboardSectionCard(title = "近 6 个月角色线通关趋势") {
+                        MonthlyTrendChart(
+                            points = monthlyPoints,
+                            lineColor = GoogleBlue
+                        )
+                    }
+                }
+
+                item {
+                    DashboardSectionCard(title = "四维评分偏好") {
+                        FourDimensionRadarChart(
+                            story = avgStory,
+                            art = avgArt,
+                            music = avgMusic,
+                            character = avgChar,
+                            accentColor = GoogleBlue
+                        )
+                    }
+                }
+
+                if (topBrands.isNotEmpty()) {
+                    item {
+                        DashboardSectionCard(title = "最常推的开发社团 TOP 5") {
+                            val maxB = topBrands.first().value
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                topBrands.forEach { (brand, count) ->
+                                    HorizontalRankBar(brand, count, maxB, GoogleBlue)
+                                }
+                            }
                         }
                     }
                 }
-            }
-        }
 
-        if (topTags.isNotEmpty()) {
-            item {
-                DashboardSectionCard(title = "最偏好的题材标签 TOP 5") {
-                    val maxT = topTags.first().value
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        topTags.forEach { (tag, count) ->
-                            HorizontalRankBar("#$tag", count, maxT, MintTeal)
+                if (topTags.isNotEmpty()) {
+                    item {
+                        DashboardSectionCard(title = "题材标签偏好 TOP 5") {
+                            val maxT = topTags.first().value
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                topTags.forEach { (tag, count) ->
+                                    HorizontalRankBar("#$tag", count, maxT, GoogleGreen)
+                                }
+                            }
                         }
                     }
                 }
-            }
-        }
 
-        // Favorite Heroines Wall
-        if (favoriteCharacters.isNotEmpty()) {
-            item {
-                DashboardSectionCard(title = "本命角色墙 (${favoriteCharacters.size})") {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(favoriteCharacters, key = { it.second.id }) { (gameTitle, ch) ->
-                            Column(
-                                modifier = Modifier.width(82.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(62.dp)
-                                        .clip(CircleShape)
-                                        .background(SakuraPink.copy(alpha = 0.2f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (ch.avatarUrl.isNotBlank()) {
-                                        AsyncImage(
-                                            model = ch.avatarUrl,
-                                            contentDescription = ch.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
+                if (favoriteCharacters.isNotEmpty()) {
+                    item {
+                        DashboardSectionCard(title = "本命角色墙 (${favoriteCharacters.size})") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                items(favoriteCharacters, key = { it.second.id }) { (gameTitle, ch) ->
+                                    Column(
+                                        modifier = Modifier.width(78.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(58.dp)
+                                                .clip(CircleShape)
+                                                .background(GoogleRed.copy(alpha = 0.12f))
+                                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (ch.avatarUrl.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = ch.avatarUrl,
+                                                    contentDescription = ch.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = ch.name.take(1),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 18.sp,
+                                                    color = GoogleRed
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
                                         Text(
-                                            text = ch.name.take(1),
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 20.sp,
-                                            color = SakuraPink
+                                            text = ch.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = gameTitle,
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = ch.name,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = gameTitle,
-                                    fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         }
                     }
@@ -331,25 +415,47 @@ private fun KpiCard(
     label: String,
     value: String,
     accent: Color,
+    icon: ImageVector,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    OutlinedCard(
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = value,
                 style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = accent
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
     }
@@ -360,18 +466,20 @@ private fun DashboardSectionCard(
     title: String,
     content: @Composable () -> Unit
 ) {
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    OutlinedCard(
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
             content()
         }
     }

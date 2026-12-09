@@ -1,0 +1,287 @@
+package com.gallog.app
+
+import com.gallog.app.data.AppSettings
+import com.gallog.app.data.DataSourceMode
+import com.gallog.app.data.ScraperService
+import com.gallog.app.data.SearchCandidate
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class ScraperServiceTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var service: ScraperService
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        service = ScraperService(
+            client = OkHttpClient(),
+            bangumiApiBase = baseUrl,
+            vndbApiBase = baseUrl
+        )
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    @Test
+    fun searchBangumi_handlesNullImagesAndParsesDetailsWithMainCharactersFirst() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when {
+                    request.path?.startsWith("/v0/search/subjects") == true -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "data": [
+                                {
+                                  "id": 173517,
+                                  "name": "千恋＊万花",
+                                  "name_cn": "千恋*万花",
+                                  "date": "2016-07-29",
+                                  "images": null,
+                                  "rating": {"score": 7.8}
+                                }
+                              ]
+                            }
+                            """.trimIndent()
+                        )
+
+                    request.path == "/v0/subjects/173517" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "id": 173517,
+                              "name": "千恋＊万花",
+                              "name_cn": "千恋*万花",
+                              "date": "2016-07-29",
+                              "summary": "温泉乡物语",
+                              "images": {"large": "https://example.com/cover.jpg"},
+                              "infobox": [
+                                {"key": "别名", "value": [{"v": "Senren Banka"}]},
+                                {"key": "开发", "value": "Yuzusoft"}
+                              ],
+                              "tags": [
+                                {"name": "PC"},
+                                {"name": "纯爱"},
+                                {"name": "和风"},
+                                {"name": "柚子社"}
+                              ]
+                            }
+                            """.trimIndent()
+                        )
+
+                    request.path == "/v0/subjects/173517/characters" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            [
+                              {
+                                "name": "鞍马小春",
+                                "relation": "配角",
+                                "images": null,
+                                "actors": []
+                              },
+                              {
+                                "name": "丛雨",
+                                "relation": "主角",
+                                "images": {"medium": "https://example.com/murasame.jpg"},
+                                "actors": [{"name": "佐藤美柑"}]
+                              }
+                            ]
+                            """.trimIndent()
+                        )
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val searchResp = service.searchGames("千恋万花", DataSourceMode.BANGUMI, AppSettings())
+        assertEquals(1, searchResp.candidates.size)
+        val candidate = searchResp.candidates.first()
+        assertEquals("千恋*万花", candidate.title)
+        assertEquals("2016-07-29 · BGM ★7.8", candidate.subtitle)
+
+        val detail = service.fetchFullGameDetails(candidate, AppSettings())
+        assertEquals("Yuzusoft", detail.brand)
+        assertEquals("https://example.com/cover.jpg", detail.coverUrl)
+        assertEquals(listOf("纯爱", "和风", "柚子社"), detail.tags)
+        assertEquals(2, detail.characters.size)
+        // Protagonists sorted before supporting roles
+        assertEquals("丛雨", detail.characters.first().name)
+        assertEquals("佐藤美柑", detail.characters.first().cv)
+    }
+
+    @Test
+    fun searchVndb_handlesNullFieldsAndStripsBbCode() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/kana/vn" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "results": [
+                                {
+                                  "id": "v19073",
+                                  "title": "Senren * Banka",
+                                  "alttitle": null,
+                                  "released": "2016-07-29",
+                                  "description": "[b]Great[/b] visual novel [url=https://vndb.org]link[/url]",
+                                  "image": null,
+                                  "developers": [{"name": "Yuzusoft"}]
+                                }
+                              ]
+                            }
+                            """.trimIndent()
+                        )
+
+                    "/kana/character" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "results": [
+                                {
+                                  "id": "c1",
+                                  "name": "Murasame",
+                                  "original": "ムラサメ",
+                                  "description": "[i]Spirit[/i] of the blade",
+                                  "image": null
+                                }
+                              ]
+                            }
+                            """.trimIndent()
+                        )
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val searchResp = service.searchGames("Senren", DataSourceMode.VNDB, AppSettings())
+        assertEquals(1, searchResp.candidates.size)
+        assertEquals("Senren * Banka", searchResp.candidates.first().title)
+
+        val detail = service.fetchFullGameDetails(searchResp.candidates.first(), AppSettings())
+        assertEquals("Yuzusoft", detail.brand)
+        assertEquals("Great visual novel link", detail.summary)
+        assertEquals(1, detail.characters.size)
+        assertEquals("ムラサメ", detail.characters.first().name)
+        assertEquals("Spirit of the blade", detail.characters.first().description)
+    }
+
+    @Test
+    fun search2DFan_parsesHtmlDetectsCloudflareSanitizesCookieAndFallsBackToBangumi() = runTest {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        var recordedCookie = ""
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when {
+                    request.path?.startsWith("/subjects/search") == true -> {
+                        recordedCookie = request.getHeader("Cookie").orEmpty()
+                        if (request.path!!.contains("cf_test")) {
+                            MockResponse().setResponseCode(200).setBody("<html>cf-browser-verification</html>")
+                        } else if (request.path!!.contains("fallback_test")) {
+                            MockResponse().setResponseCode(500)
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """
+                                <html><body>
+                                  <li class="media">
+                                    <a href="/subjects/1001"><img src="/img/cover.jpg" /></a>
+                                    <h4 class="media-heading"><a href="/subjects/1001">测试作品</a></h4>
+                                    <p class="tags">纯爱</p>
+                                  </li>
+                                </body></html>
+                                """.trimIndent()
+                            )
+                        }
+                    }
+
+                    request.path?.startsWith("/v0/search/subjects") == true -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"data":[{"id":99,"name":"Fallback Game","name_cn":"回退作品","date":"2020-01-01","images":null}]}""")
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val settingsWithNewlineCookie = AppSettings(
+            twoDFanDomain = baseUrl,
+            twoDFanCookie = "session=abc;\nother=xyz"
+        )
+        val okRes = service.searchGames("test", DataSourceMode.TWODFAN_ONLY, settingsWithNewlineCookie)
+        assertEquals(1, okRes.candidates.size)
+        assertEquals("测试作品", okRes.candidates.first().title)
+        assertEquals("session=abc; other=xyz", recordedCookie)
+
+        val cfRes = service.searchGames("cf_test", DataSourceMode.TWODFAN_ONLY, settingsWithNewlineCookie)
+        assertTrue(cfRes.candidates.isEmpty())
+        assertEquals("触发站点防护验证", cfRes.statusNote)
+
+        val autoFallback = service.searchGames("fallback_test", DataSourceMode.AUTO_2DFAN_FIRST, settingsWithNewlineCookie)
+        assertEquals(1, autoFallback.candidates.size)
+        assertEquals("Bangumi", autoFallback.candidates.first().source)
+        assertEquals("回退作品", autoFallback.candidates.first().title)
+    }
+
+    @Test
+    fun fetch2DFanDetail_enrichesCharactersFromBangumiWhenMissing() = runTest {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when {
+                    request.path == "/subjects/42" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        <html><body>
+                          <h3>测试 2DFan 作品</h3>
+                          <div class="subject-intro">简介内容</div>
+                        </body></html>
+                        """.trimIndent()
+                    )
+                    request.path == "/subjects/42/characters" -> MockResponse().setResponseCode(404)
+                    request.path?.startsWith("/v0/search/subjects") == true -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"data":[{"id":420,"name":"Test","name_cn":"测试 2DFan 作品"}]}""")
+                    request.path == "/v0/subjects/420" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"id":420,"name":"Test","name_cn":"测试 2DFan 作品","images":{"large":"https://bgm.tv/cover.jpg"}}""")
+                    request.path == "/v0/subjects/420/characters" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""[{"name":"补全女主","relation":"主角","images":null,"actors":[]}]""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val entry = service.fetchFullGameDetails(
+            SearchCandidate(externalId = "42", title = "测试 2DFan 作品", source = "2DFan", detailUrl = "$baseUrl/subjects/42"),
+            AppSettings(twoDFanDomain = baseUrl)
+        )
+        assertEquals("2DFan + Bangumi", entry.sourceName)
+        assertEquals("https://bgm.tv/cover.jpg", entry.coverUrl)
+        assertEquals(1, entry.characters.size)
+        assertEquals("补全女主", entry.characters.first().name)
+    }
+}

@@ -5,18 +5,18 @@ import java.util.UUID
 
 @Serializable
 enum class GameStatus(val label: String, val colorHex: Long) {
-    PLAYING("正在推", 0xFF6C63FF),
-    CLEARED("已通关", 0xFF2EC4B6),
-    ALL_CLEAR("全线制霸", 0xFFFF6B9D),
-    WISHLIST("想玩", 0xFFFFB703),
-    ON_HOLD("搁置", 0xFF8D99AE)
+    PLAYING("正在推", 0xFF1A73E8),
+    CLEARED("已通关", 0xFF1E8E3E),
+    ALL_CLEAR("全线制霸", 0xFFEA4335),
+    WISHLIST("想玩", 0xFFF9AB00),
+    ON_HOLD("搁置", 0xFF5F6368)
 }
 
 @Serializable
 enum class RouteStatus(val label: String, val colorHex: Long) {
-    NOT_STARTED("未开始", 0xFF94A3B8),
-    IN_PROGRESS("推进中", 0xFF6C63FF),
-    CLEARED("已通关", 0xFF10B981)
+    NOT_STARTED("未开始", 0xFF80868B),
+    IN_PROGRESS("推进中", 0xFF1A73E8),
+    CLEARED("已通关", 0xFF1E8E3E)
 }
 
 @Serializable

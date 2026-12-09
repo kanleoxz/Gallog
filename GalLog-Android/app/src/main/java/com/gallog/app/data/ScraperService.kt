@@ -4,14 +4,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -26,13 +26,19 @@ data class SearchResponse(
     val statusNote: String = ""
 )
 
-class ScraperService {
+class ScraperService(
+    private val client: OkHttpClient = defaultClient(),
+    private val bangumiApiBase: String = "https://api.bgm.tv",
+    private val vndbApiBase: String = "https://api.vndb.org"
+) {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    companion object {
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -40,7 +46,9 @@ class ScraperService {
     private val browserUserAgent =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-    private val apiUserAgent = "GalLogAndroid/1.0 (https://github.com/gallog-app)"
+    private val apiUserAgent = "GalLogAndroid/1.0 (https://github.com/kanleoxz/Gallog)"
+
+    private val genericNoiseTags = setOf("PC", "GALGAME", "Galgame", "汉化", "游戏", "生肉", "官中")
 
     suspend fun searchGames(
         query: String,
@@ -100,10 +108,8 @@ class ScraperService {
         when (candidate.source) {
             "2DFan" -> {
                 val base = fetch2DFanDetail(candidate, settings)
-                // If 2DFan page had no characters or missing cover, enrich seamlessly from Bangumi
                 if (base.characters.isEmpty() || base.coverUrl.isBlank()) {
-                    val enriched = tryEnrichFromBangumi(base)
-                    enriched
+                    tryEnrichFromBangumi(base)
                 } else {
                     base
                 }
@@ -136,8 +142,9 @@ class ScraperService {
                 .header("Accept-Language", "zh-CN,zh;q=0.9,ja;q=0.8")
                 .header("Referer", "$domain/")
 
-            if (settings.twoDFanCookie.isNotBlank()) {
-                reqBuilder.header("Cookie", settings.twoDFanCookie.trim())
+            val sanitizedCookie = sanitizeCookie(settings.twoDFanCookie)
+            if (sanitizedCookie.isNotEmpty()) {
+                reqBuilder.header("Cookie", sanitizedCookie)
             }
 
             client.newCall(reqBuilder.build()).execute().use { resp ->
@@ -153,18 +160,20 @@ class ScraperService {
                 val results = mutableListOf<SearchCandidate>()
                 val seenIds = mutableSetOf<String>()
 
-                // Match 2DFan Rails media list cards or subject links
                 val cards = doc.select("li.media, div.media, div.subject-item, div.span10 li")
                 for (card in cards) {
                     val link = card.selectFirst("a[href*=/subjects/]") ?: continue
                     val href = link.absUrl("href")
                     val idMatch = Regex("/subjects/(\\d+)").find(href) ?: continue
                     val subjectId = idMatch.groupValues[1]
-                    if (!seenIds.add(subjectId)) continue
 
-                    val titleText = card.selectFirst("h4.media-heading a, h4 a, .subject-title, a[href*=/subjects/$subjectId]")
-                        ?.text()?.trim().orEmpty()
-                    if (titleText.isBlank()) continue
+                    val titleText = (card.selectFirst("h4.media-heading a")?.text()?.takeIf { it.isNotBlank() }
+                        ?: card.selectFirst("h4 a")?.text()?.takeIf { it.isNotBlank() }
+                        ?: card.selectFirst(".subject-title")?.text()?.takeIf { it.isNotBlank() }
+                        ?: card.select("a[href*=/subjects/$subjectId]")
+                            .firstOrNull { it.text().isNotBlank() }?.text())
+                        ?.trim().orEmpty()
+                    if (titleText.isBlank() || !seenIds.add(subjectId)) continue
 
                     val imgEl = card.selectFirst("img")
                     val cover = imgEl?.let {
@@ -187,7 +196,6 @@ class ScraperService {
                     if (results.size >= 15) break
                 }
 
-                // Fallback generic anchor scan if layout differs on a mirror
                 if (results.isEmpty()) {
                     for (link in doc.select("a[href*=/subjects/]")) {
                         val href = link.absUrl("href")
@@ -228,12 +236,13 @@ class ScraperService {
         val characters = mutableListOf<CharacterRoute>()
 
         try {
+            val sanitizedCookie = sanitizeCookie(settings.twoDFanCookie)
             val reqBuilder = Request.Builder()
                 .url(detailUrl)
                 .header("User-Agent", browserUserAgent)
                 .header("Referer", "$domain/")
-            if (settings.twoDFanCookie.isNotBlank()) {
-                reqBuilder.header("Cookie", settings.twoDFanCookie.trim())
+            if (sanitizedCookie.isNotEmpty()) {
+                reqBuilder.header("Cookie", sanitizedCookie)
             }
 
             client.newCall(reqBuilder.build()).execute().use { resp ->
@@ -252,7 +261,6 @@ class ScraperService {
                     if (coverImg.isNotBlank()) coverUrl = coverImg
                     else if (ogImg.isNotBlank()) coverUrl = ogImg
 
-                    // Parse metadata rows (品牌 / 发售日期 / 原名 / 又名)
                     val metaTextLines = doc.select("p.tags, .control-group, .subject-info p, .subject-info li")
                         .map { it.text().trim() }
                     for (line in metaTextLines) {
@@ -277,31 +285,27 @@ class ScraperService {
                         }
                     }
 
-                    // Parse tags
                     doc.select("a[href*=/tags/], span.label, .subject-tags a").forEach { el ->
                         val t = el.text().trim()
                         if (t.length in 1..12 && !tags.contains(t)) tags.add(t)
                     }
 
-                    // Parse summary
                     summary = doc.selectFirst(".subject-intro, #subject-intro, meta[name=description]")
                         ?.let { if (it.tagName() == "meta") it.attr("content") else it.text() }
                         ?.trim().orEmpty()
 
-                    // Parse characters embedded on detail page if present
                     characters.addAll(parse2DFanCharacters(doc))
                 }
             }
 
-            // Also attempt /subjects/{id}/characters page if none found inline
             if (characters.isEmpty()) {
                 val charUrl = "$domain/subjects/${candidate.externalId}/characters"
                 val charReq = Request.Builder()
                     .url(charUrl)
                     .header("User-Agent", browserUserAgent)
                     .header("Referer", detailUrl)
-                if (settings.twoDFanCookie.isNotBlank()) {
-                    charReq.header("Cookie", settings.twoDFanCookie.trim())
+                if (sanitizedCookie.isNotEmpty()) {
+                    charReq.header("Cookie", sanitizedCookie)
                 }
                 client.newCall(charReq.build()).execute().use { resp ->
                     if (resp.isSuccessful) {
@@ -358,17 +362,18 @@ class ScraperService {
     // ==================== Bangumi API v0 ====================
 
     private fun searchBangumi(query: String): SearchResponse {
+        val base = bangumiApiBase.trimEnd('/')
         return try {
             val payload = buildJsonObject {
                 put("keyword", query)
                 put("sort", "match")
                 put("filter", buildJsonObject {
-                    put("type", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(4)) })
+                    put("type", buildJsonArray { add(JsonPrimitive(4)) })
                 })
             }.toString()
 
             val request = Request.Builder()
-                .url("https://api.bgm.tv/v0/search/subjects?limit=15")
+                .url("$base/v0/search/subjects?limit=15")
                 .header("User-Agent", apiUserAgent)
                 .header("Accept", "application/json")
                 .post(payload.toRequestBody(jsonMediaType))
@@ -378,19 +383,23 @@ class ScraperService {
                 if (!resp.isSuccessful) {
                     return SearchResponse(emptyList(), "Bangumi HTTP ${resp.code}")
                 }
-                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                val dataArr = root["data"]?.jsonArray ?: JsonArray(emptyList())
+                val bodyStr = resp.body?.string().orEmpty()
+                val root = json.parseToJsonElement(bodyStr).asObjectOrNull()
+                    ?: return SearchResponse(emptyList(), "Bangumi 响应格式异常")
+                val dataArr = root["data"].asArrayOrNull() ?: JsonArray(emptyList())
                 val list = dataArr.mapNotNull { el ->
-                    val obj = el.jsonObject
-                    val id = obj["id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-                    val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val nameCn = obj["name_cn"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val obj = el.asObjectOrNull() ?: return@mapNotNull null
+                    val id = obj["id"].asIntOrNull() ?: return@mapNotNull null
+                    val name = obj["name"].asStringOrEmpty()
+                    val nameCn = obj["name_cn"].asStringOrEmpty()
                     val displayTitle = nameCn.ifBlank { name }
-                    val cover = obj["images"]?.jsonObject?.get("large")?.jsonPrimitive?.contentOrNull
-                        ?: obj["images"]?.jsonObject?.get("common")?.jsonPrimitive?.contentOrNull
-                        ?: ""
-                    val date = obj["date"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val score = obj["rating"]?.jsonObject?.get("score")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (displayTitle.isBlank()) return@mapNotNull null
+                    val imagesObj = obj["images"].asObjectOrNull()
+                    val cover = imagesObj?.get("large").asStringOrEmpty()
+                        .ifBlank { imagesObj?.get("common").asStringOrEmpty() }
+                        .ifBlank { obj["image"].asStringOrEmpty() }
+                    val date = obj["date"].asStringOrEmpty()
+                    val score = obj["rating"].asObjectOrNull()?.get("score").asStringOrEmpty()
                     val sub = listOfNotNull(
                         date.takeIf { it.isNotBlank() },
                         score.takeIf { it.isNotBlank() }?.let { "BGM ★$it" }
@@ -414,6 +423,7 @@ class ScraperService {
     }
 
     private fun fetchBangumiDetail(candidate: SearchCandidate): GameEntry {
+        val base = bangumiApiBase.trimEnd('/')
         val id = candidate.externalId
         var title = candidate.title
         var originalTitle = candidate.originalTitle
@@ -421,86 +431,97 @@ class ScraperService {
         var brand = ""
         var releaseDate = ""
         var summary = ""
-        val tags = mutableListOf<String>()
+        val rawTags = mutableListOf<String>()
         val characters = mutableListOf<CharacterRoute>()
 
         try {
             val detailReq = Request.Builder()
-                .url("https://api.bgm.tv/v0/subjects/$id")
+                .url("$base/v0/subjects/$id")
                 .header("User-Agent", apiUserAgent)
                 .header("Accept", "application/json")
                 .build()
 
             client.newCall(detailReq).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                    val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val nameCn = obj["name_cn"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    if (nameCn.isNotBlank()) {
-                        title = nameCn
-                        originalTitle = name
-                    } else if (name.isNotBlank()) {
-                        title = name
-                    }
-                    val img = obj["images"]?.jsonObject?.get("large")?.jsonPrimitive?.contentOrNull
-                        ?: obj["images"]?.jsonObject?.get("common")?.jsonPrimitive?.contentOrNull
-                    if (!img.isNullOrBlank()) coverUrl = img
+                    val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).asObjectOrNull()
+                    if (obj != null) {
+                        val name = obj["name"].asStringOrEmpty()
+                        val nameCn = obj["name_cn"].asStringOrEmpty()
+                        if (nameCn.isNotBlank()) {
+                            title = nameCn
+                            originalTitle = if (name != nameCn) name else originalTitle
+                        } else if (name.isNotBlank()) {
+                            title = name
+                        }
+                        val imagesObj = obj["images"].asObjectOrNull()
+                        val img = imagesObj?.get("large").asStringOrEmpty()
+                            .ifBlank { imagesObj?.get("common").asStringOrEmpty() }
+                            .ifBlank { obj["image"].asStringOrEmpty() }
+                        if (img.isNotBlank()) coverUrl = img
 
-                    releaseDate = obj["date"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    summary = obj["summary"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        releaseDate = obj["date"].asStringOrEmpty()
+                        summary = obj["summary"].asStringOrEmpty()
 
-                    // Parse brand/developer from infobox
-                    val infobox = obj["infobox"]?.jsonArray ?: JsonArray(emptyList())
-                    for (item in infobox) {
-                        val kv = item.jsonObject
-                        val key = kv["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        if (key in listOf("开发", "开发商", "发行", "制作", "品牌")) {
-                            val valueEl = kv["value"]
-                            val extracted = when (valueEl) {
-                                is JsonArray -> valueEl.firstOrNull()?.jsonObject?.get("v")?.jsonPrimitive?.contentOrNull
-                                else -> valueEl?.jsonPrimitive?.contentOrNull
-                            }.orEmpty()
-                            if (extracted.isNotBlank() && brand.isBlank()) {
-                                brand = extracted
+                        val infobox = obj["infobox"].asArrayOrNull() ?: JsonArray(emptyList())
+                        for (item in infobox) {
+                            val kv = item.asObjectOrNull() ?: continue
+                            val key = kv["key"].asStringOrEmpty()
+                            if (key in listOf("开发", "开发商", "发行", "制作", "品牌")) {
+                                val valueEl = kv["value"]
+                                val extracted = when (valueEl) {
+                                    is JsonArray -> valueEl.firstOrNull().asObjectOrNull()?.get("v").asStringOrEmpty()
+                                    else -> valueEl.asStringOrEmpty()
+                                }
+                                if (extracted.isNotBlank() && brand.isBlank()) {
+                                    brand = extracted
+                                }
                             }
                         }
-                    }
 
-                    // Tags
-                    obj["tags"]?.jsonArray?.take(8)?.forEach { tagEl ->
-                        val tName = tagEl.jsonObject["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        if (tName.isNotBlank() && tName.length <= 12) tags.add(tName)
+                        obj["tags"].asArrayOrNull()?.forEach { tagEl ->
+                            val tName = tagEl.asObjectOrNull()?.get("name").asStringOrEmpty()
+                            if (tName.isNotBlank() && tName.length <= 12 && !rawTags.contains(tName)) {
+                                rawTags.add(tName)
+                            }
+                        }
                     }
                 }
             }
 
-            // Fetch Characters
             val charReq = Request.Builder()
-                .url("https://api.bgm.tv/v0/subjects/$id/characters")
+                .url("$base/v0/subjects/$id/characters")
                 .header("User-Agent", apiUserAgent)
                 .header("Accept", "application/json")
                 .build()
 
             client.newCall(charReq).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
-                    for (item in arr.take(18)) {
-                        val obj = item.jsonObject
-                        val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        if (name.isBlank()) continue
-                        val relation = obj["relation"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "主要角色" }
-                        val avatar = obj["images"]?.jsonObject?.get("medium")?.jsonPrimitive?.contentOrNull
-                            ?: obj["images"]?.jsonObject?.get("grid")?.jsonPrimitive?.contentOrNull
-                            ?: ""
-                        val actors = obj["actors"]?.jsonArray
-                        val cv = actors?.firstOrNull()?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
-                        characters.add(
-                            CharacterRoute(
-                                name = name,
-                                avatarUrl = avatar,
-                                cv = cv,
-                                role = relation
+                    val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).asArrayOrNull()
+                    if (arr != null) {
+                        val parsedChars = mutableListOf<CharacterRoute>()
+                        for (item in arr) {
+                            val obj = item.asObjectOrNull() ?: continue
+                            val name = obj["name"].asStringOrEmpty()
+                            if (name.isBlank()) continue
+                            val relation = obj["relation"].asStringOrEmpty().ifBlank { "主要角色" }
+                            val imagesObj = obj["images"].asObjectOrNull()
+                            val avatar = imagesObj?.get("medium").asStringOrEmpty()
+                                .ifBlank { imagesObj?.get("grid").asStringOrEmpty() }
+                            val actors = obj["actors"].asArrayOrNull()
+                            val cv = actors?.firstOrNull().asObjectOrNull()?.get("name").asStringOrEmpty()
+                            parsedChars.add(
+                                CharacterRoute(
+                                    name = name,
+                                    avatarUrl = avatar,
+                                    cv = cv,
+                                    role = relation
+                                )
                             )
+                        }
+                        characters.addAll(
+                            parsedChars
+                                .sortedBy { if (it.role.contains("主角")) 0 else 1 }
+                                .take(18)
                         )
                     }
                 }
@@ -509,6 +530,9 @@ class ScraperService {
             // Return best-effort data
         }
 
+        val filteredTags = rawTags.filterNot { it in genericNoiseTags }
+        val finalTags = (if (filteredTags.size >= 3) filteredTags else rawTags).take(8)
+
         return GameEntry(
             title = title,
             originalTitle = originalTitle,
@@ -516,7 +540,7 @@ class ScraperService {
             brand = brand,
             releaseDate = releaseDate,
             summary = summary,
-            tags = tags,
+            tags = finalTags,
             sourceName = "Bangumi",
             sourceUrl = "https://bgm.tv/subject/$id",
             characters = characters
@@ -542,19 +566,20 @@ class ScraperService {
     // ==================== VNDB Kana API v2 ====================
 
     private fun searchVndb(query: String): SearchResponse {
+        val base = vndbApiBase.trimEnd('/')
         return try {
             val payload = buildJsonObject {
                 put("filters", buildJsonArray {
-                    add(kotlinx.serialization.json.JsonPrimitive("search"))
-                    add(kotlinx.serialization.json.JsonPrimitive("="))
-                    add(kotlinx.serialization.json.JsonPrimitive(query))
+                    add(JsonPrimitive("search"))
+                    add(JsonPrimitive("="))
+                    add(JsonPrimitive(query))
                 })
                 put("fields", "id,title,alttitle,released,image.url,developers.name")
                 put("results", 12)
             }.toString()
 
             val request = Request.Builder()
-                .url("https://api.vndb.org/kana/vn")
+                .url("$base/kana/vn")
                 .header("User-Agent", apiUserAgent)
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
@@ -563,20 +588,22 @@ class ScraperService {
                 if (!resp.isSuccessful) {
                     return SearchResponse(emptyList(), "VNDB HTTP ${resp.code}")
                 }
-                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                val arr = root["results"]?.jsonArray ?: JsonArray(emptyList())
+                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).asObjectOrNull()
+                    ?: return SearchResponse(emptyList(), "VNDB 响应格式异常")
+                val arr = root["results"].asArrayOrNull() ?: JsonArray(emptyList())
                 val list = arr.mapNotNull { el ->
-                    val obj = el.jsonObject
-                    val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                    val title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val altTitle = obj["alttitle"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val cover = obj["image"]?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val released = obj["released"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val dev = obj["developers"]?.jsonArray?.firstOrNull()?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val obj = el.asObjectOrNull() ?: return@mapNotNull null
+                    val id = obj["id"].asStringOrEmpty()
+                    if (id.isBlank()) return@mapNotNull null
+                    val title = obj["title"].asStringOrEmpty()
+                    val altTitle = obj["alttitle"].asStringOrEmpty()
+                    val cover = obj["image"].asObjectOrNull()?.get("url").asStringOrEmpty()
+                    val released = obj["released"].asStringOrEmpty()
+                    val dev = obj["developers"].asArrayOrNull()?.firstOrNull().asObjectOrNull()?.get("name").asStringOrEmpty()
                     SearchCandidate(
                         externalId = id,
                         title = altTitle.ifBlank { title },
-                        originalTitle = if (altTitle.isNotBlank()) title else "",
+                        originalTitle = if (altTitle.isNotBlank() && altTitle != title) title else "",
                         coverUrl = cover,
                         subtitle = listOf(dev, released).filter { it.isNotBlank() }.joinToString(" · "),
                         source = "VNDB",
@@ -591,6 +618,7 @@ class ScraperService {
     }
 
     private fun fetchVndbDetail(candidate: SearchCandidate): GameEntry {
+        val base = vndbApiBase.trimEnd('/')
         val vnId = candidate.externalId
         var title = candidate.title
         var originalTitle = candidate.originalTitle
@@ -603,46 +631,48 @@ class ScraperService {
         try {
             val vnPayload = buildJsonObject {
                 put("filters", buildJsonArray {
-                    add(kotlinx.serialization.json.JsonPrimitive("id"))
-                    add(kotlinx.serialization.json.JsonPrimitive("="))
-                    add(kotlinx.serialization.json.JsonPrimitive(vnId))
+                    add(JsonPrimitive("id"))
+                    add(JsonPrimitive("="))
+                    add(JsonPrimitive(vnId))
                 })
                 put("fields", "id,title,alttitle,released,description,image.url,developers.name")
             }.toString()
 
             val vnReq = Request.Builder()
-                .url("https://api.vndb.org/kana/vn")
+                .url("$base/kana/vn")
                 .header("User-Agent", apiUserAgent)
                 .post(vnPayload.toRequestBody(jsonMediaType))
                 .build()
 
             client.newCall(vnReq).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["results"]?.jsonArray
-                    val obj: JsonObject? = arr?.firstOrNull()?.jsonObject
+                    val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).asObjectOrNull()?.get("results").asArrayOrNull()
+                    val obj = arr?.firstOrNull().asObjectOrNull()
                     if (obj != null) {
-                        val t = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        val alt = obj["alttitle"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        title = alt.ifBlank { t }
-                        originalTitle = if (alt.isNotBlank()) t else ""
-                        coverUrl = obj["image"]?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty()
-                        releaseDate = obj["released"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        brand = obj["developers"]?.jsonArray?.firstOrNull()?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
-                        summary = obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val t = obj["title"].asStringOrEmpty()
+                        val alt = obj["alttitle"].asStringOrEmpty()
+                        if (alt.isNotBlank() || t.isNotBlank()) {
+                            title = alt.ifBlank { t }
+                            originalTitle = if (alt.isNotBlank() && alt != t) t else ""
+                        }
+                        val img = obj["image"].asObjectOrNull()?.get("url").asStringOrEmpty()
+                        if (img.isNotBlank()) coverUrl = img
+                        releaseDate = obj["released"].asStringOrEmpty()
+                        brand = obj["developers"].asArrayOrNull()?.firstOrNull().asObjectOrNull()?.get("name").asStringOrEmpty()
+                        summary = obj["description"].asStringOrEmpty()
                             .replace(Regex("\\[/?[^\\]]+]"), "")
                     }
                 }
             }
 
-            // Fetch VNDB characters
             val charPayload = buildJsonObject {
                 put("filters", buildJsonArray {
-                    add(kotlinx.serialization.json.JsonPrimitive("vn"))
-                    add(kotlinx.serialization.json.JsonPrimitive("="))
+                    add(JsonPrimitive("vn"))
+                    add(JsonPrimitive("="))
                     add(buildJsonArray {
-                        add(kotlinx.serialization.json.JsonPrimitive("id"))
-                        add(kotlinx.serialization.json.JsonPrimitive("="))
-                        add(kotlinx.serialization.json.JsonPrimitive(vnId))
+                        add(JsonPrimitive("id"))
+                        add(JsonPrimitive("="))
+                        add(JsonPrimitive(vnId))
                     })
                 })
                 put("fields", "id,name,original,description,image.url")
@@ -650,25 +680,26 @@ class ScraperService {
             }.toString()
 
             val charReq = Request.Builder()
-                .url("https://api.vndb.org/kana/character")
+                .url("$base/kana/character")
                 .header("User-Agent", apiUserAgent)
                 .post(charPayload.toRequestBody(jsonMediaType))
                 .build()
 
             client.newCall(charReq).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["results"]?.jsonArray
+                    val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).asObjectOrNull()?.get("results").asArrayOrNull()
                     arr?.forEach { item ->
-                        val c = item.jsonObject
-                        val cName = c["original"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                            ?: c["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val c = item.asObjectOrNull() ?: return@forEach
+                        val orig = c["original"].asStringOrEmpty()
+                        val eng = c["name"].asStringOrEmpty()
+                        val cName = orig.ifBlank { eng }
                         if (cName.isNotBlank()) {
                             characters.add(
                                 CharacterRoute(
                                     name = cName,
-                                    originalName = c["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                                    avatarUrl = c["image"]?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty(),
-                                    description = c["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                    originalName = if (orig.isNotBlank() && orig != eng) eng else "",
+                                    avatarUrl = c["image"].asObjectOrNull()?.get("url").asStringOrEmpty(),
+                                    description = c["description"].asStringOrEmpty()
                                         .replace(Regex("\\[/?[^\\]]+]"), "").take(240)
                                 )
                             )
@@ -693,9 +724,23 @@ class ScraperService {
         )
     }
 
+    private fun sanitizeCookie(raw: String): String {
+        return raw.replace(Regex("[\\r\\n]+"), " ").trim()
+    }
+
     private fun normalizeDomain(raw: String): String {
-        val trimmed = raw.trim().trimEnd('/')
+        val trimmed = raw.trim().replace(Regex("\\s+"), "").trimEnd('/')
         if (trimmed.isBlank()) return "https://2dfan.com"
         return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "https://$trimmed"
     }
+
+    private fun JsonElement?.asObjectOrNull(): JsonObject? = this as? JsonObject
+
+    private fun JsonElement?.asArrayOrNull(): JsonArray? = this as? JsonArray
+
+    private fun JsonElement?.asStringOrEmpty(): String =
+        (this as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull.orEmpty()
+
+    private fun JsonElement?.asIntOrNull(): Int? =
+        (this as? JsonPrimitive)?.takeIf { it !is JsonNull }?.intOrNull
 }
