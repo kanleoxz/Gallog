@@ -1,0 +1,334 @@
+package com.gallog.app.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.gallog.app.data.AppSettings
+import com.gallog.app.data.BackupPayload
+import com.gallog.app.data.CharacterRoute
+import com.gallog.app.data.DataSourceMode
+import com.gallog.app.data.GameEntry
+import com.gallog.app.data.GameStatus
+import com.gallog.app.data.LocalRepository
+import com.gallog.app.data.RouteStatus
+import com.gallog.app.data.ScraperService
+import com.gallog.app.data.SearchCandidate
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class SortOption(val label: String) {
+    UPDATED_DESC("最近更新"),
+    RATING_DESC("评分从高到低"),
+    HOURS_DESC("时长从长到短"),
+    TITLE_ASC("按名称排序")
+}
+
+data class GalLogUiState(
+    val games: List<GameEntry> = emptyList(),
+    val settings: AppSettings = AppSettings(),
+    val selectedStatusFilter: GameStatus? = null,
+    val selectedTagFilter: String? = null,
+    val searchQuery: String = "",
+    val sortOption: SortOption = SortOption.UPDATED_DESC,
+    val isSearchingOnline: Boolean = false,
+    val isFetchingDetail: Boolean = false,
+    val onlineCandidates: List<SearchCandidate> = emptyList(),
+    val onlineStatusMessage: String = "",
+    val toastMessage: String? = null
+) {
+    val allTags: List<String>
+        get() = games.flatMap { it.tags }.groupingBy { it }.eachCount()
+            .entries.sortedByDescending { it.value }.map { it.key }
+
+    val filteredGames: List<GameEntry>
+        get() {
+            val base = games.filter { g ->
+                val statusOk = selectedStatusFilter == null || g.status == selectedStatusFilter
+                val tagOk = selectedTagFilter == null || g.tags.contains(selectedTagFilter)
+                val q = searchQuery.trim()
+                val queryOk = q.isEmpty() ||
+                    g.title.contains(q, ignoreCase = true) ||
+                    g.originalTitle.contains(q, ignoreCase = true) ||
+                    g.brand.contains(q, ignoreCase = true) ||
+                    g.tags.any { it.contains(q, ignoreCase = true) } ||
+                    g.characters.any { it.name.contains(q, ignoreCase = true) }
+                statusOk && tagOk && queryOk
+            }
+            return when (sortOption) {
+                SortOption.UPDATED_DESC -> base.sortedByDescending { it.updatedAt }
+                SortOption.RATING_DESC -> base.sortedByDescending { it.rating }
+                SortOption.HOURS_DESC -> base.sortedByDescending { it.playHours }
+                SortOption.TITLE_ASC -> base.sortedBy { it.title }
+            }
+        }
+}
+
+class GalLogViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = LocalRepository(application.applicationContext)
+    private val scraper = ScraperService()
+
+    private val _uiState = MutableStateFlow(GalLogUiState())
+    val uiState: StateFlow<GalLogUiState> = _uiState.asStateFlow()
+
+    init {
+        val loaded = repository.loadState()
+        _uiState.update {
+            it.copy(games = loaded.games, settings = loaded.settings)
+        }
+    }
+
+    private fun persist(games: List<GameEntry>, settings: AppSettings) {
+        repository.saveState(
+            BackupPayload(
+                version = 1,
+                exportedAt = repository.todayString(),
+                settings = settings,
+                games = games
+            )
+        )
+    }
+
+    fun consumeToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    fun showToast(msg: String) {
+        _uiState.update { it.copy(toastMessage = msg) }
+    }
+
+    fun setStatusFilter(status: GameStatus?) {
+        _uiState.update { it.copy(selectedStatusFilter = status) }
+    }
+
+    fun setTagFilter(tag: String?) {
+        _uiState.update {
+            it.copy(selectedTagFilter = if (it.selectedTagFilter == tag) null else tag)
+        }
+    }
+
+    fun setSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun setSortOption(option: SortOption) {
+        _uiState.update { it.copy(sortOption = option) }
+    }
+
+    fun getGameById(id: String): GameEntry? {
+        return _uiState.value.games.find { it.id == id }
+    }
+
+    fun searchOnline(keyword: String, mode: DataSourceMode) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSearchingOnline = true,
+                    onlineCandidates = emptyList(),
+                    onlineStatusMessage = "正在从 ${mode.label} 获取信息..."
+                )
+            }
+            val result = scraper.searchGames(keyword, mode, _uiState.value.settings)
+            _uiState.update {
+                it.copy(
+                    isSearchingOnline = false,
+                    onlineCandidates = result.candidates,
+                    onlineStatusMessage = result.statusNote
+                )
+            }
+        }
+    }
+
+    fun clearOnlineSearch() {
+        _uiState.update {
+            it.copy(
+                onlineCandidates = emptyList(),
+                onlineStatusMessage = "",
+                isSearchingOnline = false,
+                isFetchingDetail = false
+            )
+        }
+    }
+
+    fun importCandidate(candidate: SearchCandidate, onAdded: (String) -> Unit) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isFetchingDetail = true, onlineStatusMessage = "正在拉取封面、简介与角色信息...")
+            }
+            val entry = scraper.fetchFullGameDetails(candidate, _uiState.value.settings).copy(
+                startDate = repository.todayString(),
+                updatedAt = System.currentTimeMillis()
+            )
+            addOrUpdateGame(entry)
+            _uiState.update {
+                it.copy(
+                    isFetchingDetail = false,
+                    onlineCandidates = emptyList(),
+                    onlineStatusMessage = "",
+                    toastMessage = "已添加「${entry.title}」（含 ${entry.characters.size} 名角色）"
+                )
+            }
+            onAdded(entry.id)
+        }
+    }
+
+    fun addManualGame(title: String, brand: String, tags: List<String>, onAdded: (String) -> Unit) {
+        val entry = GameEntry(
+            title = title.trim(),
+            brand = brand.trim(),
+            tags = tags,
+            startDate = repository.todayString(),
+            sourceName = "手动录入",
+            updatedAt = System.currentTimeMillis()
+        )
+        addOrUpdateGame(entry)
+        showToast("已手动创建「${entry.title}」")
+        onAdded(entry.id)
+    }
+
+    fun addOrUpdateGame(game: GameEntry) {
+        val updatedEntry = game.copy(updatedAt = System.currentTimeMillis())
+        _uiState.update { state ->
+            val exists = state.games.any { it.id == updatedEntry.id }
+            val newGames = if (exists) {
+                state.games.map { if (it.id == updatedEntry.id) updatedEntry else it }
+            } else {
+                listOf(updatedEntry) + state.games
+            }
+            persist(newGames, state.settings)
+            state.copy(games = newGames)
+        }
+    }
+
+    fun deleteGame(gameId: String) {
+        _uiState.update { state ->
+            val newGames = state.games.filterNot { it.id == gameId }
+            persist(newGames, state.settings)
+            state.copy(games = newGames, toastMessage = "已删除该游戏记录")
+        }
+    }
+
+    fun updateRouteStatus(gameId: String, characterId: String, newStatus: RouteStatus) {
+        val game = getGameById(gameId) ?: return
+        val today = repository.todayString()
+        val updatedChars = game.characters.map { ch ->
+            if (ch.id == characterId) {
+                ch.copy(
+                    status = newStatus,
+                    clearedDate = if (newStatus == RouteStatus.CLEARED) ch.clearedDate.ifBlank { today } else ""
+                )
+            } else ch
+        }
+        val allCleared = updatedChars.isNotEmpty() && updatedChars.all { it.status == RouteStatus.CLEARED }
+        val newGameStatus = when {
+            allCleared -> GameStatus.ALL_CLEAR
+            newStatus == RouteStatus.IN_PROGRESS && game.status == GameStatus.WISHLIST -> GameStatus.PLAYING
+            else -> game.status
+        }
+        val newFinishDate = if (allCleared && game.finishDate.isBlank()) today else game.finishDate
+        addOrUpdateGame(
+            game.copy(
+                characters = updatedChars,
+                status = newGameStatus,
+                finishDate = newFinishDate
+            )
+        )
+        if (allCleared) {
+            showToast("恭喜！《${game.title}》全线制霸达成！")
+        }
+    }
+
+    fun toggleCharacterFavorite(gameId: String, characterId: String) {
+        val game = getGameById(gameId) ?: return
+        val updatedChars = game.characters.map { ch ->
+            if (ch.id == characterId) ch.copy(isFavorite = !ch.isFavorite) else ch
+        }
+        addOrUpdateGame(game.copy(characters = updatedChars))
+    }
+
+    fun updateCharacterNote(gameId: String, characterId: String, note: String) {
+        val game = getGameById(gameId) ?: return
+        val updatedChars = game.characters.map { ch ->
+            if (ch.id == characterId) ch.copy(note = note) else ch
+        }
+        addOrUpdateGame(game.copy(characters = updatedChars))
+    }
+
+    fun addCustomCharacter(gameId: String, name: String, cv: String, role: String, desc: String) {
+        val game = getGameById(gameId) ?: return
+        if (name.isBlank()) return
+        val newChar = CharacterRoute(
+            name = name.trim(),
+            cv = cv.trim(),
+            role = role.trim().ifBlank { "女主角" },
+            description = desc.trim()
+        )
+        addOrUpdateGame(game.copy(characters = game.characters + newChar))
+        showToast("已添加角色「${newChar.name}」")
+    }
+
+    fun removeCharacter(gameId: String, characterId: String) {
+        val game = getGameById(gameId) ?: return
+        addOrUpdateGame(game.copy(characters = game.characters.filterNot { it.id == characterId }))
+    }
+
+    fun updateSettings(newSettings: AppSettings) {
+        _uiState.update { state ->
+            persist(state.games, newSettings)
+            state.copy(settings = newSettings, toastMessage = "设置已保存")
+        }
+    }
+
+    fun buildBackupJson(): String {
+        val state = _uiState.value
+        return repository.serializeBackup(
+            BackupPayload(
+                version = 1,
+                exportedAt = repository.timestampString(),
+                settings = state.settings,
+                games = state.games
+            )
+        )
+    }
+
+    fun buildCsvText(): String {
+        return repository.exportCsv(_uiState.value.games)
+    }
+
+    fun importBackupJson(rawJson: String, merge: Boolean) {
+        try {
+            val payload = repository.parseBackup(rawJson)
+            _uiState.update { state ->
+                val finalGames = if (merge) {
+                    val existingIds = state.games.map { it.id }.toSet()
+                    val incoming = payload.games.filterNot { it.id in existingIds }
+                    incoming + state.games
+                } else {
+                    payload.games
+                }
+                val finalSettings = if (merge) state.settings else payload.settings
+                persist(finalGames, finalSettings)
+                state.copy(
+                    games = finalGames,
+                    settings = finalSettings,
+                    toastMessage = if (merge)
+                        "合并恢复成功，当前共 ${finalGames.size} 部作品"
+                    else
+                        "覆盖恢复成功，已导入 ${finalGames.size} 部作品"
+                )
+            }
+        } catch (e: Exception) {
+            showToast("备份文件解析失败：${e.message?.take(40) ?: "格式错误"}")
+        }
+    }
+
+    fun clearAllGames() {
+        _uiState.update { state ->
+            persist(emptyList(), state.settings)
+            state.copy(games = emptyList(), toastMessage = "已清空游戏库")
+        }
+    }
+}
