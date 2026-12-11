@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -719,8 +720,8 @@ fun LibraryScreen(
 
                 SheetActionItem(
                     icon = Icons.Outlined.AutoFixHigh,
-                    title = if (uiState.isEnrichingArtwork) "正在联网补全中..." else "一键联网补全封面与立绘",
-                    subtitle = "自动从 VNDB / Bangumi 匹配缺失的封面与角色立绘",
+                    title = if (uiState.isEnrichingArtwork) "正在联网同步补全中..." else "一键联网补全角色、标签与立绘",
+                    subtitle = "自动同步中文标题、标签、全部角色与立绘",
                     tint = MaterialTheme.colorScheme.primary,
                     enabled = !uiState.isEnrichingArtwork,
                     onClick = {
@@ -1038,7 +1039,7 @@ private fun GameLibraryCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .height(114.dp),
+                    .heightIn(min = 114.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
@@ -1089,6 +1090,17 @@ private fun GameLibraryCard(
                                 }
                             }
                         }
+                    }
+
+                    if (game.originalTitle.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(1.dp))
+                        Text(
+                            text = game.originalTitle,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     val meta = listOf(game.brand, game.releaseDate)

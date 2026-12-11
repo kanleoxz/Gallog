@@ -1,7 +1,10 @@
 package com.gallog.app
 
 import com.gallog.app.data.AppSettings
+import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.DataSourceMode
+import com.gallog.app.data.GameEntry
+import com.gallog.app.data.RouteStatus
 import com.gallog.app.data.ScraperService
 import com.gallog.app.data.SearchCandidate
 import kotlinx.coroutines.test.runTest
@@ -394,5 +397,176 @@ class ScraperServiceTest {
         assertEquals("2DFan + VNDB", detail.sourceName)
         assertEquals(1, detail.characters.size)
         assertEquals("https://t.vndb.org/ch/06/95006.jpg", detail.characters.first().avatarUrl)
+    }
+
+    @Test
+    fun searchAndDetailVndb_resolvesChineseTitleSubtitlesPaginatesCharactersAndSyncsTags() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                return when (request.path) {
+                    "/kana/vn" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "results": [
+                                {
+                                  "id": "v12849",
+                                  "title": "Ao no Kanata no Four Rhythm",
+                                  "alttitle": "蒼の彼方のフォーリズム",
+                                  "titles": [
+                                    {"lang": "en", "title": "Aokana - Four Rhythms Across the Blue", "official": true, "main": false},
+                                    {"lang": "ja", "title": "蒼の彼方のフォーリズム", "official": true, "main": true},
+                                    {"lang": "zh-Hans", "title": "苍之彼方的四重奏", "official": true, "main": false}
+                                  ],
+                                  "released": "2014-11-28",
+                                  "image": {"url": "https://t.vndb.org/cv/55/79855.jpg"},
+                                  "developers": [{"name": "sprite"}],
+                                  "tags": [
+                                    {"name": "Competition", "rating": 3.0, "spoiler": 0, "category": "cont"},
+                                    {"name": "Sports", "rating": 2.8, "spoiler": 0, "category": "cont"},
+                                    {"name": "School Sports Club", "rating": 2.7, "spoiler": 0, "category": "cont"},
+                                    {"name": "Male Protagonist", "rating": 2.9, "spoiler": 0, "category": "cont"},
+                                    {"name": "Hidden Spoiler Tag", "rating": 3.0, "spoiler": 2, "category": "cont"},
+                                    {"name": "Romance", "rating": 2.5, "spoiler": 0, "category": "cont"}
+                                  ]
+                                }
+                              ]
+                            }
+                            """.trimIndent()
+                        )
+
+                    "/kana/character" -> {
+                        if (body.contains("\"page\":2")) {
+                            MockResponse().setResponseCode(200).setBody(
+                                """
+                                {
+                                  "more": false,
+                                  "results": [
+                                    {"id": "c3", "name": "Ichinose Rika", "original": "市ノ瀬 莉佳", "image": {"url": "https://t.vndb.org/ch/15/28115.jpg"}, "vns": [{"id": "v12849", "role": "primary"}]},
+                                    {"id": "c4", "name": "Ayachi Nene", "original": "綾地 寧々", "image": {"url": "https://t.vndb.org/ch/99/99999.jpg"}, "vns": [{"id": "v12849", "role": "side"}]},
+                                    {"id": "c5", "name": "Kurashina Asuka", "original": "倉科 明日香", "image": null, "vns": [{"id": "v12849", "role": "appears"}]}
+                                  ]
+                                }
+                                """.trimIndent()
+                            )
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """
+                                {
+                                  "more": true,
+                                  "results": [
+                                    {"id": "c1", "name": "Kurashina Asuka", "original": "倉科 明日香", "image": {"url": "https://t.vndb.org/ch/12/28112.jpg"}, "vns": [{"id": "v12849", "role": "primary"}]},
+                                    {"id": "c2", "name": "Hinata Masaya", "original": "日向 晶也", "image": {"url": "https://t.vndb.org/ch/16/28116.jpg"}, "vns": [{"id": "v12849", "role": "main"}]}
+                                  ]
+                                }
+                                """.trimIndent()
+                            )
+                        }
+                    }
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val searchResp = service.searchGames("苍之彼方的四重奏", DataSourceMode.VNDB, AppSettings())
+        assertEquals(1, searchResp.candidates.size)
+        val cand = searchResp.candidates.first()
+        assertEquals("苍之彼方的四重奏", cand.title)
+        assertEquals("蒼の彼方のフォーリズム / Aokana - Four Rhythms Across the Blue", cand.originalTitle)
+
+        val detail = service.fetchFullGameDetails(cand, AppSettings())
+        assertEquals("苍之彼方的四重奏", detail.title)
+        assertEquals("蒼の彼方のフォーリズム / Aokana - Four Rhythms Across the Blue", detail.originalTitle)
+        assertTrue(detail.tags.contains("竞技"))
+        assertTrue(detail.tags.contains("运动"))
+        assertTrue(detail.tags.contains("社团"))
+        assertTrue(detail.tags.contains("纯爱"))
+        // Deduplicated across 2 pages: 4 unique characters (c5 merged with c1)
+        assertEquals(4, detail.characters.size)
+        assertEquals("仓科明日香", detail.characters[0].name)
+        assertEquals("倉科 明日香 / Kurashina Asuka", detail.characters[0].originalName)
+        assertEquals("市之濑莉佳", detail.characters[1].name)
+        assertEquals("市ノ瀬 莉佳 / Ichinose Rika", detail.characters[1].originalName)
+        assertEquals("绫地宁宁", detail.characters[3].name)
+        assertEquals("綾地 寧々 / Ayachi Nene", detail.characters[3].originalName)
+    }
+
+    @Test
+    fun enrichGameArtwork_promotesChineseTitleSyncsTagsAndAppendsMissingCharacters() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/kana/vn" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "results": [
+                            {
+                              "id": "v16044",
+                              "title": "Sanoba Witch",
+                              "alttitle": "サノバウィッチ",
+                              "titles": [
+                                {"lang": "en", "title": "Sabbat of the Witch", "official": true, "main": false},
+                                {"lang": "ja", "title": "サノバウィッチ", "official": true, "main": true},
+                                {"lang": "zh-Hans", "title": "魔女的夜宴", "official": true, "main": false}
+                              ],
+                              "image": {"url": "https://t.vndb.org/cv/11/11111.jpg"},
+                              "tags": [
+                                {"name": "Romance", "rating": 2.9, "spoiler": 0, "category": "cont"},
+                                {"name": "Witch", "rating": 2.8, "spoiler": 0, "category": "cont"}
+                              ]
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+                    "/kana/character" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "more": false,
+                          "results": [
+                            {"id": "c1", "name": "Ayachi Nene", "original": "綾地 寧々", "image": {"url": "https://t.vndb.org/ch/1/1.jpg"}, "vns": [{"id": "v16044", "role": "primary"}]},
+                            {"id": "c2", "name": "Inaba Meguru", "original": "因幡 めぐる", "image": {"url": "https://t.vndb.org/ch/2/2.jpg"}, "vns": [{"id": "v16044", "role": "primary"}]},
+                            {"id": "c3", "name": "Shiiba Tsumugi", "original": "椎葉 紬", "image": {"url": "https://t.vndb.org/ch/3/3.jpg"}, "vns": [{"id": "v16044", "role": "primary"}]}
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val existing = GameEntry(
+            id = "g-sanoba",
+            title = "サノバウィッチ",
+            characters = listOf(
+                CharacterRoute(
+                    id = "local-nene",
+                    name = "绫地宁宁",
+                    status = RouteStatus.CLEARED,
+                    isFavorite = true,
+                    note = "保留我的进度"
+                )
+            )
+        )
+
+        val enriched = service.enrichGameArtwork(existing)
+        assertEquals("魔女的夜宴", enriched.title)
+        assertTrue(enriched.originalTitle.contains("サノバウィッチ"))
+        assertTrue(enriched.originalTitle.contains("Sabbat of the Witch"))
+        assertTrue(enriched.tags.contains("纯爱"))
+        assertTrue(enriched.tags.contains("魔女"))
+        // Existing character progress preserved + 2 missing characters appended
+        assertEquals(3, enriched.characters.size)
+        val nene = enriched.characters.first()
+        assertEquals("local-nene", nene.id)
+        assertEquals(RouteStatus.CLEARED, nene.status)
+        assertTrue(nene.isFavorite)
+        assertEquals("保留我的进度", nene.note)
+        assertEquals("https://t.vndb.org/ch/1/1.jpg", nene.avatarUrl)
+        assertEquals("綾地 寧々 / Ayachi Nene", nene.originalName)
     }
 }

@@ -26,6 +26,7 @@ class LocalRepositoryTest {
 
         val initial = repo.loadState()
         assertEquals(3, initial.games.size)
+        assertTrue(initial.games.all { it.characters.size >= 14 })
         assertTrue(initial.games.all { it.coverUrl.startsWith("https://t.vndb.org/") })
         assertTrue(initial.games.flatMap { it.characters }.all { it.avatarUrl.startsWith("https://t.vndb.org/") })
         assertTrue(repo.todayString().matches(Regex("\\d{4}-\\d{2}-\\d{2}")))
@@ -133,5 +134,46 @@ class LocalRepositoryTest {
         assertEquals("用户自定义评价必须保留", game.review)
         assertEquals("https://t.vndb.org/ch/06/95006.jpg", game.characters.first().avatarUrl)
         assertEquals("保留备注", game.characters.first().note)
+    }
+
+    @Test
+    fun loadState_autoExpandsLegacyFourCharacterSampleCastWhilePreservingProgress() {
+        val dir = tempFolder.newFolder("migrate-cast")
+        val repo = LocalRepository(dir)
+        val legacySample = BackupPayload(
+            version = 1,
+            exportedAt = "2026-12-10",
+            games = listOf(
+                GameEntry(
+                    id = "sample-senren",
+                    title = "千恋*万花",
+                    coverUrl = "https://t.vndb.org/cv/46/80746.jpg",
+                    sourceName = "示例数据",
+                    characters = listOf(
+                        CharacterRoute(
+                            name = "丛雨",
+                            avatarUrl = "https://t.vndb.org/ch/06/95006.jpg",
+                            status = RouteStatus.CLEARED,
+                            isFavorite = true,
+                            note = "最喜欢的角色"
+                        ),
+                        CharacterRoute(name = "朝武芳乃", avatarUrl = "https://t.vndb.org/ch/07/95007.jpg"),
+                        CharacterRoute(name = "常陆茉子", avatarUrl = "https://t.vndb.org/ch/02/95002.jpg"),
+                        CharacterRoute(name = "蕾娜·列支敦瑙尔", avatarUrl = "https://t.vndb.org/ch/04/95004.jpg")
+                    )
+                )
+            )
+        )
+        repo.saveState(legacySample)
+
+        val migrated = repo.loadState()
+        val game = migrated.games.first()
+        assertEquals(14, game.characters.size)
+        val murasame = game.characters.first { it.name == "丛雨" }
+        assertEquals(RouteStatus.CLEARED, murasame.status)
+        assertTrue(murasame.isFavorite)
+        assertEquals("最喜欢的角色", murasame.note)
+        assertTrue(game.characters.any { it.name == "鞍马小春" })
+        assertTrue(game.characters.any { it.name == "马庭芦花" })
     }
 }

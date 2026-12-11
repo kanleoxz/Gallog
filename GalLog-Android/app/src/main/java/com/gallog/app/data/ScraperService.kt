@@ -11,7 +11,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
@@ -110,16 +112,12 @@ class ScraperService(
         when (candidate.source) {
             "2DFan" -> {
                 val base = fetch2DFanDetail(candidate, settings)
-                if (base.characters.isEmpty() || base.coverUrl.isBlank() || base.characters.any { it.avatarUrl.isBlank() }) {
-                    enrichEntryInternal(base)
-                } else {
-                    base
-                }
+                enrichEntryInternal(base)
             }
 
             "Bangumi" -> {
                 val base = fetchBangumiDetail(candidate)
-                if (base.coverUrl.isBlank() || base.characters.isEmpty()) {
+                if (base.coverUrl.isBlank() || base.characters.size < 6 || base.characters.any { it.avatarUrl.isBlank() }) {
                     tryEnrichFromVndb(base)
                 } else {
                     base
@@ -148,9 +146,11 @@ class ScraperService(
 
     private fun enrichEntryInternal(entry: GameEntry): GameEntry {
         val afterVndb = tryEnrichFromVndb(entry)
+        val vndbAddedCharacters = afterVndb.characters.size > entry.characters.size
         val stillMissingArtwork = afterVndb.coverUrl.isBlank() ||
             afterVndb.characters.isEmpty() ||
-            afterVndb.characters.all { it.avatarUrl.isBlank() }
+            afterVndb.characters.all { it.avatarUrl.isBlank() } ||
+            (!vndbAddedCharacters && afterVndb.characters.size <= 4)
         return if (stillMissingArtwork) {
             tryEnrichFromBangumi(afterVndb)
         } else {
@@ -432,7 +432,6 @@ class ScraperService(
                     description = desc.take(260)
                 )
             )
-            if (list.size >= 16) break
         }
         return list
     }
@@ -583,10 +582,14 @@ class ScraperService(
                     val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).asArrayOrNull()
                     if (arr != null) {
                         val parsedChars = mutableListOf<CharacterRoute>()
+                        val seenNames = mutableSetOf<String>()
                         for (item in arr) {
                             val obj = item.asObjectOrNull() ?: continue
-                            val name = obj["name"].asStringOrEmpty()
-                            if (name.isBlank()) continue
+                            val rawName = obj["name"].asStringOrEmpty()
+                            if (rawName.isBlank()) continue
+                            val (displayName, charSubtitle) = LocalizationHelper.resolveCharacterNames(jaName = rawName)
+                            val normKey = normalizeCharKey(displayName)
+                            if (normKey.isNotBlank() && !seenNames.add(normKey)) continue
                             val relation = obj["relation"].asStringOrEmpty().ifBlank { "主要角色" }
                             val imagesObj = obj["images"].asObjectOrNull()
                             val avatar = normalizeImageUrl(
@@ -599,7 +602,8 @@ class ScraperService(
                             val cv = actors?.firstOrNull().asObjectOrNull()?.get("name").asStringOrEmpty()
                             parsedChars.add(
                                 CharacterRoute(
-                                    name = name,
+                                    name = displayName,
+                                    originalName = charSubtitle,
                                     avatarUrl = avatar,
                                     cv = cv,
                                     role = relation
@@ -607,9 +611,15 @@ class ScraperService(
                             )
                         }
                         characters.addAll(
-                            parsedChars
-                                .sortedBy { if (it.role.contains("主角")) 0 else 1 }
-                                .take(18)
+                            parsedChars.sortedWith(
+                                compareBy<CharacterRoute> {
+                                    when {
+                                        it.role.contains("主角") -> 0
+                                        it.role.contains("配角") -> 1
+                                        else -> 2
+                                    }
+                                }.thenBy { if (it.avatarUrl.isNotBlank()) 0 else 1 }
+                            )
                         )
                     }
                 }
@@ -637,10 +647,16 @@ class ScraperService(
         )
     }
 
+    private fun primarySearchAlias(entry: GameEntry): String {
+        val rawOrig = entry.originalTitle.substringBefore(" / ").trim()
+        return rawOrig.ifBlank { entry.title }
+    }
+
     private fun tryEnrichFromBangumi(entry: GameEntry): GameEntry {
-        val search = searchBangumi(entry.originalTitle.ifBlank { entry.title })
+        val firstQuery = primarySearchAlias(entry)
+        val search = searchBangumi(firstQuery)
         val top = search.candidates.firstOrNull()
-            ?: if (entry.originalTitle.isNotBlank() && entry.originalTitle != entry.title) {
+            ?: if (firstQuery != entry.title) {
                 searchBangumi(entry.title).candidates.firstOrNull()
             } else {
                 null
@@ -651,10 +667,10 @@ class ScraperService(
     }
 
     private fun tryEnrichFromVndb(entry: GameEntry): GameEntry {
-        val firstQuery = entry.originalTitle.ifBlank { entry.title }
+        val firstQuery = primarySearchAlias(entry)
         val search = searchVndb(firstQuery)
         val top = search.candidates.firstOrNull()
-            ?: if (entry.originalTitle.isNotBlank() && entry.originalTitle != entry.title) {
+            ?: if (firstQuery != entry.title) {
                 searchVndb(entry.title).candidates.firstOrNull()
             } else {
                 null
@@ -664,30 +680,79 @@ class ScraperService(
         return mergeEnrichedEntry(entry, vndb, "VNDB")
     }
 
+    private fun looksLikePureChineseTitle(text: String): Boolean {
+        val hasHan = text.any { it.code in 0x4E00..0x9FFF }
+        val hasKana = text.any { it.code in 0x3040..0x30FF }
+        return hasHan && !hasKana
+    }
+
     private fun mergeEnrichedEntry(base: GameEntry, enriched: GameEntry, enrichSource: String): GameEntry {
+        val shouldPromoteEnrichedTitle = !looksLikePureChineseTitle(base.title) &&
+            looksLikePureChineseTitle(enriched.title)
+        val finalTitle = if (shouldPromoteEnrichedTitle) enriched.title else base.title
+        val extraSubtitle = buildList {
+            if (shouldPromoteEnrichedTitle && base.title.isNotBlank()) add(base.title)
+            if (enriched.originalTitle.isNotBlank()) add(enriched.originalTitle)
+            if (!shouldPromoteEnrichedTitle && enriched.title.isNotBlank() && enriched.title != finalTitle) {
+                add(enriched.title)
+            }
+        }.joinToString(" / ")
+        val finalOriginalTitle = LocalizationHelper.combineSubtitles(
+            existing = base.originalTitle,
+            extra = extraSubtitle,
+            mainTitle = finalTitle
+        )
+
         val mergedCharacters = if (base.characters.isEmpty()) {
             enriched.characters
         } else {
-            base.characters.map { existing ->
-                if (existing.avatarUrl.isNotBlank()) {
-                    existing
+            val matchedEnrichedIds = mutableSetOf<String>()
+            val updatedExisting = base.characters.map { existing ->
+                val match = findMatchingCharacter(existing, enriched.characters)
+                if (match != null) {
+                    matchedEnrichedIds.add(match.id)
+                    val promoteCharName = !looksLikePureChineseTitle(existing.name) &&
+                        looksLikePureChineseTitle(match.name)
+                    val finalCharName = if (promoteCharName) match.name else existing.name
+                    val charExtraSub = buildList {
+                        if (promoteCharName && existing.name.isNotBlank()) add(existing.name)
+                        if (match.originalName.isNotBlank()) add(match.originalName)
+                        if (!promoteCharName && match.name.isNotBlank() && match.name != finalCharName) add(match.name)
+                    }.joinToString(" / ")
+                    val mergedCharSub = LocalizationHelper.combineSubtitles(
+                        existing = existing.originalName,
+                        extra = charExtraSub,
+                        mainTitle = finalCharName
+                    )
+                    existing.copy(
+                        name = finalCharName,
+                        avatarUrl = existing.avatarUrl.ifBlank { match.avatarUrl },
+                        originalName = mergedCharSub,
+                        cv = existing.cv.ifBlank { match.cv },
+                        description = existing.description.ifBlank { match.description }
+                    )
                 } else {
-                    val match = findMatchingCharacter(existing, enriched.characters)
-                    if (match != null && match.avatarUrl.isNotBlank()) {
-                        existing.copy(
-                            avatarUrl = match.avatarUrl,
-                            originalName = existing.originalName.ifBlank { match.originalName },
-                            description = existing.description.ifBlank { match.description }
-                        )
-                    } else {
-                        existing
-                    }
+                    existing
                 }
             }
+            val missingFromBase = enriched.characters.filter { cand ->
+                cand.id !in matchedEnrichedIds && findMatchingCharacter(cand, updatedExisting) == null
+            }
+            updatedExisting + missingFromBase
+        }
+
+        val mergedTags = when {
+            base.tags.isEmpty() -> enriched.tags
+            base.tags.size < 3 && enriched.tags.isNotEmpty() -> (base.tags + enriched.tags).distinct().take(8)
+            else -> base.tags
         }
 
         val addedCharsOrArt = (base.characters.isEmpty() && enriched.characters.isNotEmpty()) ||
+            (mergedCharacters.size > base.characters.size) ||
             (base.coverUrl.isBlank() && enriched.coverUrl.isNotBlank()) ||
+            (mergedTags != base.tags) ||
+            (finalTitle != base.title) ||
+            (finalOriginalTitle != base.originalTitle) ||
             (mergedCharacters != base.characters)
         val newSource = if (addedCharsOrArt && !base.sourceName.contains(enrichSource)) {
             if (base.sourceName == "2DFan") "2DFan + $enrichSource" else base.sourceName
@@ -696,24 +761,39 @@ class ScraperService(
         }
 
         return base.copy(
+            title = finalTitle,
             coverUrl = base.coverUrl.ifBlank { enriched.coverUrl },
-            originalTitle = base.originalTitle.ifBlank { enriched.originalTitle },
+            originalTitle = finalOriginalTitle,
             brand = base.brand.ifBlank { enriched.brand },
             releaseDate = base.releaseDate.ifBlank { enriched.releaseDate },
             summary = base.summary.ifBlank { enriched.summary },
-            tags = if (base.tags.isEmpty()) enriched.tags else base.tags,
+            tags = mergedTags,
             characters = mergedCharacters,
             sourceName = newSource
         )
     }
 
+    private fun normalizeCharKey(s: String): String =
+        LocalizationHelper.toSimplifiedChinese(s)
+            .lowercase()
+            .replace(Regex("[\\s·・*＊\\-_/／()（）]+"), "")
+
+    private fun characterKeys(ch: CharacterRoute): List<String> {
+        val rawParts = listOf(ch.name) + ch.originalName.split(" / ", "/", "｜", "|")
+        return rawParts.map(::normalizeCharKey).filter { it.isNotBlank() }.distinct()
+    }
+
     private fun findMatchingCharacter(target: CharacterRoute, candidates: List<CharacterRoute>): CharacterRoute? {
-        fun norm(s: String): String = s.lowercase().replace(Regex("[\\s·・*＊\\-_/]+"), "")
-        val targetKeys = listOf(target.name, target.originalName).map(::norm).filter { it.isNotBlank() }
+        val targetKeys = characterKeys(target)
         if (targetKeys.isEmpty()) return null
         return candidates.firstOrNull { cand ->
-            val candKeys = listOf(cand.name, cand.originalName).map(::norm).filter { it.isNotBlank() }
-            targetKeys.any { tk -> candKeys.any { ck -> tk == ck || tk.contains(ck) || ck.contains(tk) } }
+            val candKeys = characterKeys(cand)
+            targetKeys.any { tk ->
+                candKeys.any { ck ->
+                    tk == ck ||
+                        (tk.length >= 2 && ck.length >= 2 && (tk.contains(ck) || ck.contains(tk)))
+                }
+            }
         }
     }
 
@@ -728,6 +808,79 @@ class ScraperService(
             .trim()
     }
 
+    private fun extractVndbTitles(obj: JsonObject): Pair<String, String> {
+        val rootTitle = obj["title"].asStringOrEmpty()
+        val rootAlt = obj["alttitle"].asStringOrEmpty()
+        val titlesArr = obj["titles"].asArrayOrNull()
+
+        var zhHansOfficial = ""
+        var zhHansAny = ""
+        var zhHantOfficial = ""
+        var zhHantAny = ""
+        var jaMain = ""
+        var jaAny = ""
+        var enOfficial = ""
+        var enAny = ""
+
+        titlesArr?.forEach { item ->
+            val tObj = item.asObjectOrNull() ?: return@forEach
+            val lang = tObj["lang"].asStringOrEmpty()
+            val text = tObj["title"].asStringOrEmpty()
+            if (text.isBlank()) return@forEach
+            val official = (tObj["official"] as? JsonPrimitive)?.booleanOrNull == true
+            val isMain = (tObj["main"] as? JsonPrimitive)?.booleanOrNull == true
+            when (lang) {
+                "zh-Hans" -> {
+                    if (official && zhHansOfficial.isBlank()) zhHansOfficial = text
+                    if (zhHansAny.isBlank()) zhHansAny = text
+                }
+                "zh-Hant" -> {
+                    if (official && zhHantOfficial.isBlank()) zhHantOfficial = text
+                    if (zhHantAny.isBlank()) zhHantAny = text
+                }
+                "ja" -> {
+                    if (isMain && jaMain.isBlank()) jaMain = text
+                    if (jaAny.isBlank()) jaAny = text
+                }
+                "en" -> {
+                    if (official && enOfficial.isBlank()) enOfficial = text
+                    if (enAny.isBlank()) enAny = text
+                }
+            }
+        }
+
+        val zhHans = zhHansOfficial.ifBlank { zhHansAny }
+        val zhHant = zhHantOfficial.ifBlank { zhHantAny }
+        val ja = jaMain.ifBlank { jaAny }.ifBlank { rootAlt }
+        val en = enOfficial.ifBlank { enAny }.ifBlank { rootTitle }
+
+        return LocalizationHelper.resolveGameTitles(
+            zhHans = zhHans,
+            zhHant = zhHant,
+            ja = ja,
+            en = en
+        )
+    }
+
+    private fun extractVndbChineseTags(obj: JsonObject): List<String> {
+        val tagsArr = obj["tags"].asArrayOrNull() ?: return emptyList()
+        val scored = mutableListOf<Pair<String, Double>>()
+        for (item in tagsArr) {
+            val t = item.asObjectOrNull() ?: continue
+            val spoiler = t["spoiler"].asIntOrNull() ?: 0
+            if (spoiler > 0) continue
+            val category = t["category"].asStringOrEmpty()
+            if (category == "ero") continue
+            val name = t["name"].asStringOrEmpty()
+            val rating = (t["rating"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+            if (name.isNotBlank()) {
+                val boost = if (category == "cont") 0.25 else 0.0
+                scored.add(name to (rating + boost))
+            }
+        }
+        return LocalizationHelper.mapVndbTagsToChinese(scored, maxTags = 8)
+    }
+
     private fun searchVndb(query: String): SearchResponse {
         val base = vndbApiBase.trimEnd('/')
         return try {
@@ -737,7 +890,7 @@ class ScraperService(
                     add(JsonPrimitive("="))
                     add(JsonPrimitive(query))
                 })
-                put("fields", "id,title,alttitle,released,image.url,developers.name")
+                put("fields", "id,title,alttitle,titles.lang,titles.title,titles.official,titles.main,released,image.url,developers.name")
                 put("results", 12)
             }.toString()
 
@@ -758,15 +911,15 @@ class ScraperService(
                     val obj = el.asObjectOrNull() ?: return@mapNotNull null
                     val id = obj["id"].asStringOrEmpty()
                     if (id.isBlank()) return@mapNotNull null
-                    val title = obj["title"].asStringOrEmpty()
-                    val altTitle = obj["alttitle"].asStringOrEmpty()
+                    val (resolvedTitle, resolvedSubtitle) = extractVndbTitles(obj)
+                    if (resolvedTitle.isBlank()) return@mapNotNull null
                     val cover = normalizeImageUrl(obj["image"].asObjectOrNull()?.get("url").asStringOrEmpty(), "https://vndb.org")
                     val released = obj["released"].asStringOrEmpty()
                     val dev = obj["developers"].asArrayOrNull()?.firstOrNull().asObjectOrNull()?.get("name").asStringOrEmpty()
                     SearchCandidate(
                         externalId = id,
-                        title = altTitle.ifBlank { title },
-                        originalTitle = if (altTitle.isNotBlank() && altTitle != title) title else "",
+                        title = resolvedTitle,
+                        originalTitle = resolvedSubtitle,
                         coverUrl = cover,
                         subtitle = listOf(dev, released).filter { it.isNotBlank() }.joinToString(" · "),
                         source = "VNDB",
@@ -791,6 +944,7 @@ class ScraperService(
         var brand = ""
         var releaseDate = ""
         var summary = ""
+        var tags = emptyList<String>()
         val characters = mutableListOf<CharacterRoute>()
 
         try {
@@ -800,7 +954,7 @@ class ScraperService(
                     add(JsonPrimitive("="))
                     add(JsonPrimitive(vnId))
                 })
-                put("fields", "id,title,alttitle,released,description,image.url,developers.name")
+                put("fields", "id,title,alttitle,titles.lang,titles.title,titles.official,titles.main,released,description,image.url,developers.name,tags.name,tags.rating,tags.spoiler,tags.category")
             }.toString()
 
             val vnReq = Request.Builder()
@@ -814,81 +968,116 @@ class ScraperService(
                     val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).asObjectOrNull()?.get("results").asArrayOrNull()
                     val obj = arr?.firstOrNull().asObjectOrNull()
                     if (obj != null) {
-                        val t = obj["title"].asStringOrEmpty()
-                        val alt = obj["alttitle"].asStringOrEmpty()
-                        if (alt.isNotBlank() || t.isNotBlank()) {
-                            title = alt.ifBlank { t }
-                            originalTitle = if (alt.isNotBlank() && alt != t) t else ""
+                        val (resolvedTitle, resolvedSubtitle) = extractVndbTitles(obj)
+                        if (resolvedTitle.isNotBlank()) {
+                            title = resolvedTitle
+                            originalTitle = resolvedSubtitle
                         }
                         val img = normalizeImageUrl(obj["image"].asObjectOrNull()?.get("url").asStringOrEmpty(), "https://vndb.org")
                         if (img.isNotBlank()) coverUrl = img
                         releaseDate = obj["released"].asStringOrEmpty()
                         brand = obj["developers"].asArrayOrNull()?.firstOrNull().asObjectOrNull()?.get("name").asStringOrEmpty()
                         summary = stripVndbBbCodeAndSpoilers(obj["description"].asStringOrEmpty())
+                        tags = extractVndbChineseTags(obj)
                     }
                 }
             }
 
-            val charPayload = buildJsonObject {
-                put("filters", buildJsonArray {
-                    add(JsonPrimitive("vn"))
-                    add(JsonPrimitive("="))
-                    add(buildJsonArray {
-                        add(JsonPrimitive("id"))
+            // Paginate VNDB character endpoint (up to 100 per page, max 5 pages = 500 characters)
+            // so even large visual novel casts are fetched completely without truncation.
+            val parsedByKey = linkedMapOf<String, Pair<Int, CharacterRoute>>()
+            var page = 1
+            while (page <= 5) {
+                val charPayload = buildJsonObject {
+                    put("filters", buildJsonArray {
+                        add(JsonPrimitive("vn"))
                         add(JsonPrimitive("="))
-                        add(JsonPrimitive(vnId))
+                        add(buildJsonArray {
+                            add(JsonPrimitive("id"))
+                            add(JsonPrimitive("="))
+                            add(JsonPrimitive(vnId))
+                        })
                     })
-                })
-                put("fields", "id,name,original,description,image.url,vns.id,vns.role")
-                put("results", 16)
-            }.toString()
+                    put("fields", "id,name,original,description,image.url,vns.id,vns.role")
+                    put("results", 100)
+                    put("page", page)
+                }.toString()
 
-            val charReq = Request.Builder()
-                .url("$base/kana/character")
-                .header("User-Agent", apiUserAgent)
-                .post(charPayload.toRequestBody(jsonMediaType))
-                .build()
+                val charReq = Request.Builder()
+                    .url("$base/kana/character")
+                    .header("User-Agent", apiUserAgent)
+                    .post(charPayload.toRequestBody(jsonMediaType))
+                    .build()
 
-            client.newCall(charReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).asObjectOrNull()?.get("results").asArrayOrNull()
-                    val parsed = mutableListOf<Pair<Int, CharacterRoute>>()
-                    arr?.forEach { item ->
-                        val c = item.asObjectOrNull() ?: return@forEach
-                        val orig = c["original"].asStringOrEmpty()
-                        val eng = c["name"].asStringOrEmpty()
-                        val cName = orig.ifBlank { eng }
-                        if (cName.isNotBlank()) {
-                            val roleCode = c["vns"].asArrayOrNull()
-                                ?.mapNotNull { it.asObjectOrNull() }
-                                ?.firstOrNull { it["id"].asStringOrEmpty() == vnId }
-                                ?.get("role").asStringOrEmpty()
-                            val (priority, roleLabel) = when (roleCode) {
-                                "primary" -> 0 to "主要角色"
-                                "main" -> 1 to "主人公"
-                                "side" -> 2 to "配角"
-                                "appears" -> 3 to "客串"
-                                else -> 1 to "主要角色"
-                            }
-                            parsed.add(
-                                priority to CharacterRoute(
-                                    name = cName,
-                                    originalName = if (orig.isNotBlank() && orig != eng) eng else "",
-                                    avatarUrl = normalizeImageUrl(
-                                        c["image"].asObjectOrNull()?.get("url").asStringOrEmpty(),
-                                        "https://vndb.org"
-                                    ),
-                                    role = roleLabel,
-                                    description = stripVndbBbCodeAndSpoilers(
-                                        c["description"].asStringOrEmpty()
-                                    ).take(240)
-                                )
+                var hasMore = false
+                client.newCall(charReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val rootObj = json.parseToJsonElement(resp.body?.string().orEmpty()).asObjectOrNull()
+                        val arr = rootObj?.get("results").asArrayOrNull()
+                        hasMore = (rootObj?.get("more") as? JsonPrimitive)?.booleanOrNull == true
+                        arr?.forEach { item ->
+                            val c = item.asObjectOrNull() ?: return@forEach
+                            val orig = c["original"].asStringOrEmpty()
+                            val eng = c["name"].asStringOrEmpty()
+                            val (cName, cSubtitle) = LocalizationHelper.resolveCharacterNames(
+                                jaName = orig,
+                                enName = eng
                             )
+                            if (cName.isBlank()) return@forEach
+
+                            val bestRoleCode = c["vns"].asArrayOrNull()
+                                ?.mapNotNull { it.asObjectOrNull() }
+                                ?.filter { it["id"].asStringOrEmpty() == vnId }
+                                ?.map { it["role"].asStringOrEmpty() }
+                                ?.minByOrNull { vndbRolePriority(it) }
+                                .orEmpty()
+                            val (priority, roleLabel) = vndbRoleInfo(bestRoleCode)
+                            val avatarUrl = normalizeImageUrl(
+                                c["image"].asObjectOrNull()?.get("url").asStringOrEmpty(),
+                                "https://vndb.org"
+                            )
+                            val candidateChar = CharacterRoute(
+                                name = cName,
+                                originalName = cSubtitle,
+                                avatarUrl = avatarUrl,
+                                role = roleLabel,
+                                description = stripVndbBbCodeAndSpoilers(
+                                    c["description"].asStringOrEmpty()
+                                ).take(240)
+                            )
+                            val dedupeKey = normalizeCharKey(cName).ifBlank { c["id"].asStringOrEmpty() }
+                            val existing = parsedByKey[dedupeKey]
+                            if (existing == null) {
+                                parsedByKey[dedupeKey] = priority to candidateChar
+                            } else {
+                                // Merge duplicates (e.g. variant entries of the same character) keeping best role & image
+                                val mergedPriority = minOf(existing.first, priority)
+                                val mergedRole = if (priority < existing.first) roleLabel else existing.second.role
+                                parsedByKey[dedupeKey] = mergedPriority to existing.second.copy(
+                                    avatarUrl = existing.second.avatarUrl.ifBlank { candidateChar.avatarUrl },
+                                    originalName = LocalizationHelper.combineSubtitles(
+                                        existing.second.originalName,
+                                        candidateChar.originalName,
+                                        existing.second.name
+                                    ),
+                                    role = mergedRole,
+                                    description = existing.second.description.ifBlank { candidateChar.description }
+                                )
+                            }
                         }
                     }
-                    characters.addAll(parsed.sortedBy { it.first }.map { it.second })
                 }
+                if (!hasMore) break
+                page++
             }
+            characters.addAll(
+                parsedByKey.values
+                    .sortedWith(
+                        compareBy<Pair<Int, CharacterRoute>> { it.first }
+                            .thenBy { if (it.second.avatarUrl.isNotBlank()) 0 else 1 }
+                    )
+                    .map { it.second }
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
@@ -902,10 +1091,27 @@ class ScraperService(
             brand = brand,
             releaseDate = releaseDate,
             summary = summary,
+            tags = tags,
             sourceName = "VNDB",
             sourceUrl = "https://vndb.org/$vnId",
             characters = characters
         )
+    }
+
+    private fun vndbRolePriority(roleCode: String): Int = when (roleCode) {
+        "primary" -> 0
+        "main" -> 1
+        "side" -> 2
+        "appears" -> 3
+        else -> 1
+    }
+
+    private fun vndbRoleInfo(roleCode: String): Pair<Int, String> = when (roleCode) {
+        "primary" -> 0 to "主要角色"
+        "main" -> 1 to "主人公"
+        "side" -> 2 to "配角"
+        "appears" -> 3 to "客串"
+        else -> 1 to "主要角色"
     }
 
     private fun extractImageUrl(img: Element, baseDomain: String): String {

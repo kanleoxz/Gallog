@@ -441,20 +441,33 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 val enriched = scraper.enrichGameArtwork(target)
                 val changed = enriched.coverUrl != target.coverUrl ||
                     enriched.characters != target.characters ||
+                    enriched.tags != target.tags ||
+                    enriched.title != target.title ||
+                    enriched.originalTitle != target.originalTitle ||
                     enriched.brand != target.brand ||
                     enriched.summary != target.summary
                 if (changed) {
                     val stamped = enriched.copy(updatedAt = System.currentTimeMillis())
+                    val addedChars = (stamped.characters.size - target.characters.size).coerceAtLeast(0)
+                    val addedTags = (stamped.tags.size - target.tags.size).coerceAtLeast(0)
+                    val portraitCount = stamped.characters.count { it.avatarUrl.isNotBlank() }
+                    val msg = buildString {
+                        append("已同步补全")
+                        if (addedChars > 0) append(" $addedChars 位角色")
+                        if (addedTags > 0) append(" $addedTags 个标签")
+                        if (addedChars == 0 && addedTags == 0) append("标题与立绘")
+                        append("（共 ${stamped.characters.size} 位角色，$portraitCount 张立绘）")
+                    }
                     _uiState.update { state ->
                         val newGames = state.games.map { if (it.id == gameId) stamped else it }
                         persist(newGames, state.settings)
                         state.copy(
                             games = newGames,
-                            toastMessage = "已补全封面与角色立绘（共 ${stamped.characters.count { it.avatarUrl.isNotBlank() }} 张立绘）"
+                            toastMessage = msg
                         )
                     }
                 } else {
-                    showToast("未找到可补全的新封面或立绘，可在编辑中手动选择相册图片")
+                    showToast("未找到可补全的新信息，可在编辑中手动调整")
                 }
             } catch (ce: CancellationException) {
                 throw ce

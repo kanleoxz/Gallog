@@ -148,7 +148,8 @@ fun GameDetailScreen(
     }
 
     val missingAnyArtwork = game.coverUrl.isBlank() ||
-        game.characters.isEmpty() ||
+        game.tags.isEmpty() ||
+        game.characters.size <= 4 ||
         game.characters.any { it.avatarUrl.isBlank() }
 
     Scaffold(
@@ -318,7 +319,7 @@ fun GameDetailScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (isEnrichingArtwork) "正在联网补全封面与立绘..." else "一键联网补全封面与角色立绘",
+                                    text = if (isEnrichingArtwork) "正在联网同步补全中..." else "一键联网补全全部角色、标签与立绘",
                                     style = MaterialTheme.typography.labelMedium
                                 )
                             }
@@ -469,7 +470,7 @@ fun GameDetailScreen(
                         ) {
                             Column {
                                 Text(
-                                    text = "角色立绘与剧情线进度",
+                                    text = "角色立绘与剧情线进度（共 ${game.characters.size} 位角色）",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -727,6 +728,15 @@ fun GameDetailScreen(
             title = {
                 Column {
                     Text(latest.name, fontWeight = FontWeight.SemiBold)
+                    if (latest.originalName.isNotBlank()) {
+                        Text(
+                            text = latest.originalName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     if (latest.cv.isNotBlank() || latest.role.isNotBlank()) {
                         Text(
                             text = listOfNotNull(
@@ -910,6 +920,15 @@ private fun CharacterRouteCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (character.originalName.isNotBlank()) {
+                        Text(
+                            text = character.originalName,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     val sub = listOfNotNull(
                         character.cv.takeIf { it.isNotBlank() }?.let { "CV: $it" },
                         character.role.takeIf { it.isNotBlank() }
