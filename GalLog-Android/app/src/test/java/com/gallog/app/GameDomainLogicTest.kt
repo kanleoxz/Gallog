@@ -150,4 +150,34 @@ class GameDomainLogicTest {
         val afterDelete = GameDomainLogic.applyBatchDelete(updated, setOf("g1", "g3"))
         assertEquals(listOf("g2"), afterDelete.map { it.id })
     }
+
+    @Test
+    fun extractPlayedCharactersAndSelectRecommendationGames_ordersCorrectly() {
+        val cNotStarted = CharacterRoute(id = "c1", name = "未推", status = RouteStatus.NOT_STARTED, isFavorite = true)
+        val cInProgress = CharacterRoute(id = "c2", name = "推进中", status = RouteStatus.IN_PROGRESS, isFavorite = false)
+        val cCleared = CharacterRoute(id = "c3", name = "普通已通", status = RouteStatus.CLEARED, isFavorite = false)
+        val cFavCleared = CharacterRoute(id = "c4", name = "本命已通", status = RouteStatus.CLEARED, isFavorite = true)
+        val cFavInProg = CharacterRoute(id = "c5", name = "本命推进中", status = RouteStatus.IN_PROGRESS, isFavorite = true)
+
+        val gameA = GameEntry(
+            id = "a",
+            title = "高分作品",
+            rating = 9.6f,
+            playHours = 30f,
+            characters = listOf(cNotStarted, cInProgress, cCleared, cFavCleared, cFavInProg)
+        )
+        val gameB = GameEntry(id = "b", title = "中分长时长", rating = 8.5f, playHours = 45f)
+        val gameC = GameEntry(id = "c", title = "同分短时长", rating = 8.5f, playHours = 12f)
+        val gameD = GameEntry(id = "d", title = "未勾选", rating = 10.0f, playHours = 99f)
+
+        val played = GameDomainLogic.extractPlayedCharacters(gameA)
+        assertEquals(listOf("c4", "c5", "c3", "c2"), played.map { it.id })
+
+        val chosen = GameDomainLogic.selectGamesForRecommendation(
+            allGames = listOf(gameC, gameB, gameD, gameA),
+            selectedIds = setOf("a", "b", "c"),
+            maxCount = 2
+        )
+        assertEquals(listOf("a", "b"), chosen.map { it.id })
+    }
 }

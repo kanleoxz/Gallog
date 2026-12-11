@@ -52,6 +52,7 @@ import com.gallog.app.ui.screens.AddGameDialog
 import com.gallog.app.ui.screens.DashboardScreen
 import com.gallog.app.ui.screens.GameDetailScreen
 import com.gallog.app.ui.screens.LibraryScreen
+import com.gallog.app.ui.screens.RecommendationPosterDialog
 import com.gallog.app.ui.screens.SettingsScreen
 import com.gallog.app.ui.theme.GalLogTheme
 import com.gallog.app.ui.viewmodel.GalLogViewModel
@@ -76,6 +77,7 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
     var selectedGameId by rememberSaveable { mutableStateOf<String?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var isLibrarySelectionMode by remember { mutableStateOf(false) }
+    var recommendationInitialIds by remember { mutableStateOf<Set<String>?>(null) }
 
     LaunchedEffect(uiState.settings.darkTheme) {
         val style = if (uiState.settings.darkTheme) {
@@ -229,12 +231,14 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                                 onDeleteGame = { gameId -> vm.deleteGame(gameId) },
                                 onBatchUpdateStatus = { ids, status -> vm.batchUpdateGameStatus(ids, status) },
                                 onBatchDelete = { ids -> vm.batchDeleteGames(ids) },
-                                onSelectionModeChange = { active -> isLibrarySelectionMode = active }
+                                onSelectionModeChange = { active -> isLibrarySelectionMode = active },
+                                onOpenRecommendPoster = { preselected -> recommendationInitialIds = preselected }
                             )
 
                             1 -> DashboardScreen(
                                 uiState = uiState,
-                                onShowToast = { vm.showToast(it) }
+                                onShowToast = { vm.showToast(it) },
+                                onOpenRecommendPoster = { recommendationInitialIds = emptySet() }
                             )
 
                             2 -> SettingsScreen(
@@ -273,6 +277,16 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                         selectedGameId = newId
                     }
                 }
+            )
+        }
+
+        recommendationInitialIds?.let { preselected ->
+            RecommendationPosterDialog(
+                games = uiState.games,
+                nickname = uiState.settings.playerNickname,
+                initialSelectedIds = preselected,
+                onDismiss = { recommendationInitialIds = null },
+                onShowToast = { vm.showToast(it) }
             )
         }
     }

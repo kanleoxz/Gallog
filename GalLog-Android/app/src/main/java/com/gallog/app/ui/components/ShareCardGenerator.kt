@@ -1,29 +1,49 @@
 package com.gallog.app.ui.components
 
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import androidx.core.content.FileProvider
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import com.gallog.app.data.CharacterRoute
+import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
+import com.gallog.app.data.RecommendationPosterOptions
 import com.gallog.app.data.RouteStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 object ShareCardGenerator {
 
@@ -33,6 +53,645 @@ object ShareCardGenerator {
         Color.parseColor("#F9AB00"),
         Color.parseColor("#1E8E3E")
     )
+
+    private data class MeasuredRecommendationCard(
+        val game: GameEntry,
+        val rank: Int,
+        val titleLayout: StaticLayout,
+        val metaLine: String,
+        val tagsLine: String,
+        val playedChars: List<CharacterRoute>,
+        val displayedChars: List<CharacterRoute>,
+        val reviewLayout: StaticLayout?,
+        val topSectionHeight: Float,
+        val charSectionHeight: Float,
+        val reviewSectionHeight: Float,
+        val totalHeight: Float
+    )
+
+    /**
+     * Generates a high-resolution, dynamic-height Galgame recommendation poster PNG file
+     * featuring real cover art, personal ratings (always shown by default), and optional
+     * play hours, played character avatars, and personal reviews.
+     */
+    suspend fun generateRecommendationPoster(
+        context: Context,
+        nickname: String,
+        games: List<GameEntry>,
+        options: RecommendationPosterOptions
+    ): Result<File> = runCatching {
+        require(games.isNotEmpty()) { "请至少选择一部要推荐的作品" }
+
+        val dateStr = SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
+        val fileStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+        // Preload cover & played-character bitmaps concurrently via Coil's configured ImageLoader
+        val bitmapMap = preloadArtworkBitmaps(context, games, options.includePlayedCharacters)
+
+        withContext(Dispatchers.Default) {
+            val width = 1080
+            val outerMargin = 44f
+            val cardWidth = width - outerMargin * 2f // 992f
+            val innerPad = 32f
+            val innerWidth = cardWidth - innerPad * 2f // 928f
+            val coverW = 168f
+            val coverH = 232f
+            val coverGap = 28f
+            val infoWidth = (innerWidth - coverW - coverGap).toInt() // 732
+
+            val cardTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#202124")
+                textSize = 34f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val reviewPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#3C4043")
+                textSize = 26f
+            }
+
+            // Measure every game card before allocating Bitmap so nothing ever overlaps or clips
+            val measuredCards = games.mapIndexed { index, game ->
+                val titleLayout = StaticLayout.Builder
+                    .obtain(game.title, 0, game.title.length, cardTitlePaint, infoWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(6f, 1f)
+                    .setMaxLines(2)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .build()
+
+                val metaLine = listOf(game.brand, game.releaseDate)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
+                val tagsLine = game.tags.take(4).joinToString("  ") { "#$it" }
+
+                var infoHeight = 36f // Rank + status pill row
+                infoHeight += 10f + titleLayout.height
+                if (metaLine.isNotBlank()) infoHeight += 8f + 30f
+                infoHeight += 16f + 46f // Score pill (always shown) + optional hours pill
+                if (tagsLine.isNotBlank()) infoHeight += 14f + 28f
+
+                val topSectionHeight = max(coverH, infoHeight)
+
+                val playedChars = if (options.includePlayedCharacters) {
+                    GameDomainLogic.extractPlayedCharacters(game)
+                } else {
+                    emptyList()
+                }
+                val displayedChars = playedChars.take(6)
+                val charSectionHeight = if (displayedChars.isNotEmpty()) {
+                    val rows = ceil(displayedChars.size / 2.0).toInt()
+                    val extraNote = if (playedChars.size > 6) 32f else 0f
+                    22f + 2f + 20f + 32f + 14f + rows * 68f + (rows - 1) * 12f + extraNote
+                } else {
+                    0f
+                }
+
+                val trimmedReview = game.review.trim()
+                val reviewLayout = if (options.includeReview && trimmedReview.isNotEmpty()) {
+                    StaticLayout.Builder
+                        .obtain(trimmedReview, 0, trimmedReview.length, reviewPaint, (innerWidth - 56f).toInt())
+                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                        .setLineSpacing(10f, 1f)
+                        .setMaxLines(6)
+                        .setEllipsize(TextUtils.TruncateAt.END)
+                        .build()
+                } else {
+                    null
+                }
+                val reviewSectionHeight = if (reviewLayout != null) {
+                    22f + 20f + 28f + 10f + reviewLayout.height + 22f
+                } else {
+                    0f
+                }
+
+                val totalCardHeight = innerPad + topSectionHeight + charSectionHeight + reviewSectionHeight + innerPad
+                MeasuredRecommendationCard(
+                    game = game,
+                    rank = index + 1,
+                    titleLayout = titleLayout,
+                    metaLine = metaLine,
+                    tagsLine = tagsLine,
+                    playedChars = playedChars,
+                    displayedChars = displayedChars,
+                    reviewLayout = reviewLayout,
+                    topSectionHeight = topSectionHeight,
+                    charSectionHeight = charSectionHeight,
+                    reviewSectionHeight = reviewSectionHeight,
+                    totalHeight = totalCardHeight
+                )
+            }
+
+            val headerTop = 44f
+            val headerHeight = 232f
+            val cardSpacing = 24f
+            val footerHeight = 96f
+            val totalHeight = (headerTop + headerHeight + 28f +
+                measuredCards.sumOf { it.totalHeight.toDouble() }.toFloat() +
+                max(0, measuredCards.size - 1) * cardSpacing +
+                footerHeight).roundToInt().coerceAtLeast(720)
+
+            val bitmap = Bitmap.createBitmap(width, totalHeight, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(bitmap)
+                canvas.drawColor(Color.parseColor("#F8F9FA"))
+                drawGoogleAccentBar(canvas, width.toFloat(), 14f)
+
+                val cardFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+                val cardBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#DADCE0")
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2f
+                }
+                val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#E8EAED")
+                    strokeWidth = 2f
+                }
+
+                // ===== Header Card =====
+                val headerRect = RectF(outerMargin, headerTop, width - outerMargin, headerTop + headerHeight)
+                canvas.drawRoundRect(headerRect, 32f, 32f, cardFill)
+                canvas.drawRoundRect(headerRect, 32f, 32f, cardBorder)
+
+                val eyebrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#1A73E8")
+                    textSize = 24f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+                val headerTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#202124")
+                    textSize = 44f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+                val headerSubPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#5F6368")
+                    textSize = 25f
+                }
+                val headerHintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#80868B")
+                    textSize = 21f
+                }
+
+                val safeNick = nickname.trim().ifBlank { "Galgame 旅人" }
+                val resolvedTitle = options.posterTitle.trim().ifBlank { "$safeNick 的 Galgame 推荐清单" }
+                val rated = games.filter { it.rating > 0f }
+                val avgStr = if (rated.isEmpty()) "—" else String.format(Locale.US, "★%.1f", rated.map { it.rating.toDouble() }.average())
+
+                canvas.drawText("GALLOG · 游戏推荐清单", outerMargin + 40f, headerTop + 58f, eyebrowPaint)
+                canvas.drawText(
+                    ellipsize(resolvedTitle, headerTitlePaint, innerWidth - 16f),
+                    outerMargin + 40f,
+                    headerTop + 122f,
+                    headerTitlePaint
+                )
+                canvas.drawText(
+                    ellipsize("精选 ${games.size} 部作品 · 均分 $avgStr · $dateStr", headerSubPaint, innerWidth - 16f),
+                    outerMargin + 40f,
+                    headerTop + 172f,
+                    headerSubPaint
+                )
+
+                val includedLabels = buildList {
+                    add("个人评分")
+                    if (options.includePlayHours) add("游玩时长")
+                    if (options.includePlayedCharacters) add("已推角色")
+                    if (options.includeReview) add("个人短评")
+                }.joinToString(" · ")
+                canvas.drawText(
+                    ellipsize("展示内容：$includedLabels", headerHintPaint, innerWidth - 16f),
+                    outerMargin + 40f,
+                    headerTop + 208f,
+                    headerHintPaint
+                )
+
+                // ===== Paint Pool for Game Cards =====
+                val pillFill = Paint(Paint.ANTI_ALIAS_FLAG)
+                val pillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.8f
+                }
+                val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    textSize = 21f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+                val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#5F6368")
+                    textSize = 23f
+                }
+                val tagPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#5F6368")
+                    textSize = 22f
+                }
+                val scoreTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#B06000")
+                    textSize = 25f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+                val hoursTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#1967D2")
+                    textSize = 24f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+                val sectionLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#1A73E8")
+                    textSize = 23f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+                val charNamePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#202124")
+                    textSize = 23f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+                val charBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    textSize = 19f
+                    textAlign = Paint.Align.RIGHT
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+                val reviewLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#5F6368")
+                    textSize = 20f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+                val fallbackInitialPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    textAlign = Paint.Align.CENTER
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+
+                // ===== Render Each Game Card =====
+                var currentY = headerTop + headerHeight + 28f
+                measuredCards.forEach { card ->
+                    val game = card.game
+                    val cardRect = RectF(outerMargin, currentY, width - outerMargin, currentY + card.totalHeight)
+                    canvas.drawRoundRect(cardRect, 28f, 28f, cardFill)
+                    canvas.drawRoundRect(cardRect, 28f, 28f, cardBorder)
+
+                    val contentLeft = outerMargin + innerPad
+                    val contentTop = currentY + innerPad
+
+                    // 1. Cover Art (Left)
+                    val coverRect = RectF(contentLeft, contentTop, contentLeft + coverW, contentTop + coverH)
+                    val coverBmp = bitmapMap[game.coverUrl.trim()]
+                    if (coverBmp != null && !coverBmp.isRecycled) {
+                        drawRoundedCroppedBitmap(canvas, coverBmp, coverRect, 20f, alignTop = false)
+                    } else {
+                        pillFill.color = Color.parseColor("#E8F0FE")
+                        canvas.drawRoundRect(coverRect, 20f, 20f, pillFill)
+                        fallbackInitialPaint.color = Color.parseColor("#1A73E8")
+                        fallbackInitialPaint.textSize = 44f
+                        val initials = game.title.take(2)
+                        val textY = coverRect.centerY() - (fallbackInitialPaint.descent() + fallbackInitialPaint.ascent()) / 2f
+                        canvas.drawText(initials, coverRect.centerX(), textY, fallbackInitialPaint)
+                    }
+                    canvas.drawRoundRect(coverRect, 20f, 20f, cardBorder)
+
+                    // 2. Game Info Column (Right)
+                    val infoLeft = contentLeft + coverW + coverGap
+                    var infoY = contentTop
+
+                    // Rank + Status Pills
+                    val rankText = String.format(Locale.US, "#%02d", card.rank)
+                    val rankPillW = pillTextPaint.measureText(rankText) + 28f
+                    val rankRect = RectF(infoLeft, infoY, infoLeft + rankPillW, infoY + 34f)
+                    pillFill.color = Color.parseColor("#E8F0FE")
+                    canvas.drawRoundRect(rankRect, 10f, 10f, pillFill)
+                    pillTextPaint.color = Color.parseColor("#1A73E8")
+                    canvas.drawText(rankText, rankRect.left + 14f, rankRect.top + 24f, pillTextPaint)
+
+                    val statusColorInt = game.status.colorHex.toInt()
+                    val statusText = game.status.label
+                    val statusPillW = pillTextPaint.measureText(statusText) + 28f
+                    val statusRect = RectF(rankRect.right + 12f, infoY, rankRect.right + 12f + statusPillW, infoY + 34f)
+                    pillFill.color = Color.argb(
+                        34,
+                        Color.red(statusColorInt),
+                        Color.green(statusColorInt),
+                        Color.blue(statusColorInt)
+                    )
+                    canvas.drawRoundRect(statusRect, 10f, 10f, pillFill)
+                    pillTextPaint.color = statusColorInt
+                    canvas.drawText(statusText, statusRect.left + 14f, statusRect.top + 24f, pillTextPaint)
+
+                    infoY += 46f
+
+                    // Title (1-2 lines)
+                    canvas.save()
+                    canvas.translate(infoLeft, infoY)
+                    card.titleLayout.draw(canvas)
+                    canvas.restore()
+                    infoY += card.titleLayout.height
+
+                    // Brand · Release date
+                    if (card.metaLine.isNotBlank()) {
+                        infoY += 8f
+                        canvas.drawText(
+                            ellipsize(card.metaLine, metaPaint, infoWidth.toFloat()),
+                            infoLeft,
+                            infoY + 23f,
+                            metaPaint
+                        )
+                        infoY += 30f
+                    }
+
+                    // Score Pill (ALWAYS shown by default) + Optional Play Hours Pill
+                    infoY += 16f
+                    val scoreText = if (game.rating > 0f) {
+                        String.format(Locale.US, "★ %.1f / 10", game.rating)
+                    } else {
+                        "★ 暂未评分"
+                    }
+                    val scorePillW = scoreTextPaint.measureText(scoreText) + 34f
+                    val scoreRect = RectF(infoLeft, infoY, infoLeft + scorePillW, infoY + 46f)
+                    pillFill.color = Color.parseColor("#FEF7E0")
+                    pillStroke.color = Color.parseColor("#F9AB00")
+                    canvas.drawRoundRect(scoreRect, 14f, 14f, pillFill)
+                    canvas.drawRoundRect(scoreRect, 14f, 14f, pillStroke)
+                    canvas.drawText(scoreText, scoreRect.left + 17f, scoreRect.top + 32f, scoreTextPaint)
+
+                    if (options.includePlayHours) {
+                        val hoursText = String.format(Locale.US, "⏱ %.1f 小时", game.playHours)
+                        val hoursPillW = hoursTextPaint.measureText(hoursText) + 32f
+                        val hoursLeft = scoreRect.right + 14f
+                        if (hoursLeft + hoursPillW <= contentLeft + innerWidth + 2f) {
+                            val hoursRect = RectF(hoursLeft, infoY, hoursLeft + hoursPillW, infoY + 46f)
+                            pillFill.color = Color.parseColor("#E8F0FE")
+                            canvas.drawRoundRect(hoursRect, 14f, 14f, pillFill)
+                            canvas.drawText(hoursText, hoursRect.left + 16f, hoursRect.top + 32f, hoursTextPaint)
+                        }
+                    }
+                    infoY += 46f
+
+                    // Tags line
+                    if (card.tagsLine.isNotBlank()) {
+                        infoY += 14f
+                        canvas.drawText(
+                            ellipsize(card.tagsLine, tagPaint, infoWidth.toFloat()),
+                            infoLeft,
+                            infoY + 22f,
+                            tagPaint
+                        )
+                    }
+
+                    var sectionY = contentTop + card.topSectionHeight
+
+                    // 3. Optional Played Characters Section
+                    if (card.displayedChars.isNotEmpty()) {
+                        sectionY += 22f
+                        canvas.drawLine(contentLeft, sectionY, contentLeft + innerWidth, sectionY, dividerPaint)
+                        sectionY += 22f
+
+                        canvas.drawText(
+                            "已推角色（${card.playedChars.size}）",
+                            contentLeft,
+                            sectionY + 23f,
+                            sectionLabelPaint
+                        )
+                        sectionY += 46f
+
+                        val colGap = 18f
+                        val chipW = (innerWidth - colGap) / 2f
+                        val chipH = 68f
+                        val rowGap = 12f
+
+                        card.displayedChars.forEachIndexed { cIdx, ch ->
+                            val col = cIdx % 2
+                            val row = cIdx / 2
+                            val chipLeft = contentLeft + col * (chipW + colGap)
+                            val chipTop = sectionY + row * (chipH + rowGap)
+                            val chipRect = RectF(chipLeft, chipTop, chipLeft + chipW, chipTop + chipH)
+
+                            pillFill.color = Color.parseColor("#F8F9FA")
+                            canvas.drawRoundRect(chipRect, 18f, 18f, pillFill)
+                            canvas.drawRoundRect(chipRect, 18f, 18f, cardBorder)
+
+                            // Circular character avatar (TopCenter crop so face is preserved)
+                            val avatarRect = RectF(chipLeft + 10f, chipTop + 10f, chipLeft + 58f, chipTop + 58f)
+                            val charBmp = bitmapMap[ch.avatarUrl.trim()]
+                            if (charBmp != null && !charBmp.isRecycled) {
+                                drawRoundedCroppedBitmap(canvas, charBmp, avatarRect, 24f, alignTop = true)
+                            } else {
+                                pillFill.color = if (ch.isFavorite) Color.parseColor("#FCE8E6") else Color.parseColor("#E8F0FE")
+                                canvas.drawOval(avatarRect, pillFill)
+                                fallbackInitialPaint.color = if (ch.isFavorite) Color.parseColor("#EA4335") else Color.parseColor("#1A73E8")
+                                fallbackInitialPaint.textSize = 22f
+                                val ty = avatarRect.centerY() - (fallbackInitialPaint.descent() + fallbackInitialPaint.ascent()) / 2f
+                                canvas.drawText(ch.name.take(1), avatarRect.centerX(), ty, fallbackInitialPaint)
+                            }
+
+                            val statusBadgeText = buildString {
+                                if (ch.isFavorite) append("♥ ")
+                                append(if (ch.status == RouteStatus.CLEARED) "已通" else "推进中")
+                            }
+                            val badgeWidth = charBadgePaint.measureText(statusBadgeText)
+                            charBadgePaint.color = when {
+                                ch.isFavorite -> Color.parseColor("#EA4335")
+                                ch.status == RouteStatus.CLEARED -> Color.parseColor("#1E8E3E")
+                                else -> Color.parseColor("#1A73E8")
+                            }
+                            canvas.drawText(statusBadgeText, chipRect.right - 14f, chipRect.centerY() + 7f, charBadgePaint)
+
+                            val nameMaxW = (chipW - 72f - badgeWidth - 24f).coerceAtLeast(80f)
+                            val safeCharName = ellipsize(ch.name, charNamePaint, nameMaxW)
+                            canvas.drawText(safeCharName, chipLeft + 70f, chipRect.centerY() + 8f, charNamePaint)
+                        }
+
+                        val rows = ceil(card.displayedChars.size / 2.0).toInt()
+                        sectionY += rows * chipH + (rows - 1) * rowGap
+                        if (card.playedChars.size > 6) {
+                            sectionY += 6f
+                            canvas.drawText(
+                                "另有 ${card.playedChars.size - 6} 位已推角色未展示",
+                                contentLeft,
+                                sectionY + 20f,
+                                headerHintPaint
+                            )
+                            sectionY += 26f
+                        }
+                    }
+
+                    // 4. Optional Personal Review Quote Section
+                    if (card.reviewLayout != null) {
+                        sectionY += 22f
+                        val quoteHeight = 20f + 28f + 10f + card.reviewLayout.height + 22f
+                        val quoteRect = RectF(contentLeft, sectionY, contentLeft + innerWidth, sectionY + quoteHeight)
+                        pillFill.color = Color.parseColor("#F8F9FA")
+                        canvas.drawRoundRect(quoteRect, 18f, 18f, pillFill)
+
+                        val accentRect = RectF(quoteRect.left, quoteRect.top, quoteRect.left + 8f, quoteRect.bottom)
+                        pillFill.color = Color.parseColor("#1A73E8")
+                        canvas.drawRoundRect(accentRect, 4f, 4f, pillFill)
+
+                        canvas.drawText("推荐短评", quoteRect.left + 28f, quoteRect.top + 38f, reviewLabelPaint)
+                        canvas.save()
+                        canvas.translate(quoteRect.left + 28f, quoteRect.top + 56f)
+                        card.reviewLayout.draw(canvas)
+                        canvas.restore()
+                    }
+
+                    currentY += card.totalHeight + cardSpacing
+                }
+
+                // ===== Brand Footer =====
+                val footerCenterY = totalHeight - 44f
+                val dotRadius = 5f
+                val dotGap = 18f
+                val dotsStartX = width / 2f - (googleColors.size - 1) * dotGap / 2f
+                googleColors.forEachIndexed { idx, c ->
+                    pillFill.color = c
+                    canvas.drawCircle(dotsStartX + idx * dotGap, footerCenterY - 26f, dotRadius, pillFill)
+                }
+                val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#80868B")
+                    textSize = 23f
+                    textAlign = Paint.Align.CENTER
+                }
+                canvas.drawText("GalLog · 记录每一段 Galgame 旅程", width / 2f, footerCenterY + 12f, footerPaint)
+
+                withContext(Dispatchers.IO) {
+                    writeBitmapToCache(context, bitmap, "GalLog_Recommend_$fileStamp.png")
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    /**
+     * Saves a generated PNG image file directly into the system Gallery (`Pictures/GalLog`) on Android 10+.
+     */
+    suspend fun saveImageToGallery(
+        context: Context,
+        sourceFile: File,
+        displayName: String = sourceFile.name
+    ): Result<String> = runCatching {
+        withContext(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/GalLog")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("无法创建相册图片条目")
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        sourceFile.inputStream().use { input ->
+                            input.copyTo(out)
+                        }
+                    } ?: throw IllegalStateException("无法写入相册文件")
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } catch (e: Exception) {
+                    resolver.delete(uri, null, null)
+                    throw e
+                }
+                "已保存到手机相册 Pictures/GalLog"
+            } else {
+                throw UnsupportedOperationException("LEGACY_SAVE_REQUIRED")
+            }
+        }
+    }
+
+    fun shareImageFile(
+        context: Context,
+        file: File,
+        chooserTitle: String = "分享 GalLog 游戏推荐图"
+    ): Result<Unit> = runCatching {
+        launchImageShare(context, file, chooserTitle)
+    }
+
+    private suspend fun preloadArtworkBitmaps(
+        context: Context,
+        games: List<GameEntry>,
+        includeCharacters: Boolean
+    ): Map<String, Bitmap> = coroutineScope {
+        val requests = linkedMapOf<String, Int>()
+        games.forEach { game ->
+            val cover = game.coverUrl.trim()
+            if (cover.isNotEmpty()) requests[cover] = 420
+            if (includeCharacters) {
+                GameDomainLogic.extractPlayedCharacters(game).take(6).forEach { ch ->
+                    val av = ch.avatarUrl.trim()
+                    if (av.isNotEmpty() && av !in requests) {
+                        requests[av] = 180
+                    }
+                }
+            }
+        }
+        requests.entries.map { (urlOrPath, maxDim) ->
+            async(Dispatchers.IO) {
+                val bmp = loadSoftwareBitmap(context, urlOrPath, maxDim)
+                if (bmp != null) urlOrPath to bmp else null
+            }
+        }.awaitAll().filterNotNull().toMap()
+    }
+
+    private suspend fun loadSoftwareBitmap(
+        context: Context,
+        urlOrPath: String,
+        maxDimension: Int
+    ): Bitmap? {
+        val data: Any = if (
+            urlOrPath.startsWith("http://") ||
+            urlOrPath.startsWith("https://") ||
+            urlOrPath.startsWith("content://")
+        ) {
+            urlOrPath
+        } else {
+            val f = File(urlOrPath)
+            if (!f.exists()) return null
+            f
+        }
+        return withTimeoutOrNull(4_500L) {
+            runCatching {
+                val req = ImageRequest.Builder(context)
+                    .data(data)
+                    .size(maxDimension)
+                    .allowHardware(false)
+                    .build()
+                val result = context.imageLoader.execute(req)
+                if (result is SuccessResult) {
+                    (result.drawable as? BitmapDrawable)?.bitmap
+                } else {
+                    null
+                }
+            }.getOrNull()
+        }
+    }
+
+    private fun drawRoundedCroppedBitmap(
+        canvas: Canvas,
+        bitmap: Bitmap,
+        dest: RectF,
+        cornerRadius: Float,
+        alignTop: Boolean
+    ) {
+        val bw = bitmap.width
+        val bh = bitmap.height
+        if (bw <= 0 || bh <= 0) return
+
+        val destRatio = dest.width() / dest.height()
+        val srcRatio = bw.toFloat() / bh.toFloat()
+        val srcRect = if (srcRatio > destRatio) {
+            val newW = (bh * destRatio).roundToInt().coerceIn(1, bw)
+            val left = (bw - newW) / 2
+            Rect(left, 0, left + newW, bh)
+        } else {
+            val newH = (bw / destRatio).roundToInt().coerceIn(1, bh)
+            val top = if (alignTop) 0 else (bh - newH) / 2
+            Rect(0, top, bw, (top + newH).coerceAtMost(bh))
+        }
+
+        val clipPath = Path().apply {
+            addRoundRect(dest, cornerRadius, cornerRadius, Path.Direction.CW)
+        }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.save()
+        canvas.clipPath(clipPath)
+        canvas.drawBitmap(bitmap, srcRect, dest, paint)
+        canvas.restore()
+    }
 
     suspend fun shareDashboardPoster(
         context: Context,

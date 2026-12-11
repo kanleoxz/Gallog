@@ -1,6 +1,17 @@
 package com.gallog.app.data
 
 /**
+ * Options controlling what optional metadata is rendered on a recommendation poster.
+ * Personal rating is always included by default.
+ */
+data class RecommendationPosterOptions(
+    val posterTitle: String = "",
+    val includeReview: Boolean = true,
+    val includePlayedCharacters: Boolean = true,
+    val includePlayHours: Boolean = true
+)
+
+/**
  * Pure domain state transitions for game & route tracking, extracted for deterministic unit testing.
  */
 object GameDomainLogic {
@@ -147,5 +158,38 @@ object GameDomainLogic {
         val existingIds = existing.map { it.id }.toSet()
         val novel = incoming.filterNot { it.id in existingIds }
         return novel + existing
+    }
+
+    /**
+     * Returns characters the player has actually played (cleared or currently in progress),
+     * ordered with favorite characters first, then cleared before in-progress.
+     */
+    fun extractPlayedCharacters(game: GameEntry): List<CharacterRoute> {
+        return game.characters
+            .filter { it.status == RouteStatus.CLEARED || it.status == RouteStatus.IN_PROGRESS }
+            .sortedWith(
+                compareByDescending<CharacterRoute> { it.isFavorite }
+                    .thenBy { if (it.status == RouteStatus.CLEARED) 0 else 1 }
+            )
+    }
+
+    /**
+     * Selects and orders recommended games by user rating (descending) then play hours (descending),
+     * capping at [maxCount] to keep generated posters sharp and memory-safe.
+     */
+    fun selectGamesForRecommendation(
+        allGames: List<GameEntry>,
+        selectedIds: Set<String>,
+        maxCount: Int = 12
+    ): List<GameEntry> {
+        if (selectedIds.isEmpty()) return emptyList()
+        return allGames
+            .filter { it.id in selectedIds }
+            .sortedWith(
+                compareByDescending<GameEntry> { it.rating }
+                    .thenByDescending { it.playHours }
+                    .thenByDescending { it.updatedAt }
+            )
+            .take(maxCount)
     }
 }
