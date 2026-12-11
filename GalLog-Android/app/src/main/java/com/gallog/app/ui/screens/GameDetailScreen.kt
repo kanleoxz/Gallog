@@ -85,6 +85,7 @@ import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
+import com.gallog.app.ui.components.EditGameInfoDialog
 import com.gallog.app.ui.components.GalLogImage
 import com.gallog.app.ui.components.ShareCardGenerator
 import com.gallog.app.ui.components.copyUriToPrivateImage
@@ -829,82 +830,6 @@ fun GameDetailScreen(
             }
         )
     }
-}
-
-@Composable
-private fun EditGameInfoDialog(
-    game: GameEntry,
-    onDismiss: () -> Unit,
-    onSave: (GameEntry) -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    var title by remember(game.id) { mutableStateOf(game.title) }
-    var originalTitle by remember(game.id) { mutableStateOf(game.originalTitle) }
-    var brand by remember(game.id) { mutableStateOf(game.brand) }
-    var releaseDate by remember(game.id) { mutableStateOf(game.releaseDate) }
-    var coverUrl by remember(game.id) { mutableStateOf(game.coverUrl) }
-    var summary by remember(game.id) { mutableStateOf(game.summary) }
-
-    val pickCoverLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                copyUriToPrivateImage(context, uri)?.let { savedPath ->
-                    coverUrl = savedPath
-                }
-            }
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("编辑作品信息") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("游戏名称 *") }, singleLine = true)
-                OutlinedTextField(value = originalTitle, onValueChange = { originalTitle = it }, label = { Text("原名") }, singleLine = true)
-                OutlinedTextField(value = brand, onValueChange = { brand = it }, label = { Text("开发社团") }, singleLine = true)
-                OutlinedTextField(value = releaseDate, onValueChange = { releaseDate = it }, label = { Text("发售日期") }, singleLine = true)
-                OutlinedTextField(value = coverUrl, onValueChange = { coverUrl = it }, label = { Text("封面图片 URL / 本地路径") }, singleLine = true)
-                OutlinedButton(
-                    onClick = { pickCoverLauncher.launch("image/*") },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("从手机相册选择封面", fontSize = 12.sp)
-                }
-                OutlinedTextField(value = summary, onValueChange = { summary = it }, label = { Text("作品简介") }, maxLines = 4)
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = title.isNotBlank(),
-                onClick = {
-                    onSave(
-                        game.copy(
-                            title = title.trim(),
-                            originalTitle = originalTitle.trim(),
-                            brand = brand.trim(),
-                            releaseDate = releaseDate.trim(),
-                            coverUrl = coverUrl.trim(),
-                            summary = summary.trim()
-                        )
-                    )
-                }
-            ) { Text("保存") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        }
-    )
 }
 
 @Composable

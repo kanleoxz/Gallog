@@ -123,4 +123,31 @@ class GameDomainLogicTest {
         assertEquals(GameStatus.PLAYING, afterRemoveAll.status)
         assertTrue(afterRemoveAll.characters.isEmpty())
     }
+
+    @Test
+    fun applyBatchStatusUpdateAndDelete_updatesSelectedGamesAndStampsFinishDate() {
+        val g1 = GameEntry(id = "g1", title = "作品1", status = GameStatus.WISHLIST, finishDate = "", updatedAt = 10L)
+        val g2 = GameEntry(id = "g2", title = "作品2", status = GameStatus.PLAYING, finishDate = "2026-01-01", updatedAt = 20L)
+        val g3 = GameEntry(id = "g3", title = "作品3", status = GameStatus.ON_HOLD, finishDate = "", updatedAt = 30L)
+
+        val updated = GameDomainLogic.applyBatchStatusUpdate(
+            games = listOf(g1, g2, g3),
+            targetIds = setOf("g1", "g2"),
+            newStatus = GameStatus.CLEARED,
+            today = "2026-12-11",
+            timestampMs = 999L
+        )
+        assertEquals(GameStatus.CLEARED, updated[0].status)
+        assertEquals("2026-12-11", updated[0].finishDate)
+        assertEquals(999L, updated[0].updatedAt)
+        // Existing finishDate on g2 is preserved
+        assertEquals(GameStatus.CLEARED, updated[1].status)
+        assertEquals("2026-01-01", updated[1].finishDate)
+        // Unselected g3 remains untouched
+        assertEquals(GameStatus.ON_HOLD, updated[2].status)
+        assertEquals(30L, updated[2].updatedAt)
+
+        val afterDelete = GameDomainLogic.applyBatchDelete(updated, setOf("g1", "g3"))
+        assertEquals(listOf("g2"), afterDelete.map { it.id })
+    }
 }

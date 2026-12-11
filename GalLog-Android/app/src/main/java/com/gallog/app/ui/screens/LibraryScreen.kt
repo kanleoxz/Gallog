@@ -1,9 +1,12 @@
 package com.gallog.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,17 +26,28 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -40,13 +55,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,7 +75,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +87,7 @@ import androidx.compose.ui.unit.sp
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
+import com.gallog.app.ui.components.EditGameInfoDialog
 import com.gallog.app.ui.components.GalLogImage
 import com.gallog.app.ui.theme.GoogleAmber
 import com.gallog.app.ui.theme.GoogleBlue
@@ -73,6 +97,7 @@ import com.gallog.app.ui.viewmodel.GalLogUiState
 import com.gallog.app.ui.viewmodel.SortOption
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     uiState: GalLogUiState,
@@ -82,236 +107,393 @@ fun LibraryScreen(
     onSortOptionChange: (SortOption) -> Unit,
     onResetFilters: () -> Unit,
     onGameClick: (String) -> Unit,
-    onOpenAddDialog: () -> Unit
+    onOpenAddDialog: () -> Unit,
+    onUpdateGame: (GameEntry) -> Unit = {},
+    onQuickStatusChange: (String, GameStatus) -> Unit = { _, _ -> },
+    onEnrichArtwork: (String) -> Unit = {},
+    onDeleteGame: (String) -> Unit = {},
+    onBatchUpdateStatus: (Set<String>, GameStatus) -> Unit = { _, _ -> },
+    onBatchDelete: (Set<String>) -> Unit = {},
+    onSelectionModeChange: (Boolean) -> Unit = {}
 ) {
+    val haptic = LocalHapticFeedback.current
     var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    // Long-press quick-edit sheet & dialog state
+    var actionSheetGameId by remember { mutableStateOf<String?>(null) }
+    var editingGame by remember { mutableStateOf<GameEntry?>(null) }
+    var deleteConfirmGame by remember { mutableStateOf<GameEntry?>(null) }
+
+    // Multi-select batch edit mode state
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var batchStatusMenuExpanded by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+
+    val isMultiSelectMode = selectedIds.isNotEmpty()
+
+    // Keep selectedIds consistent if underlying games change (e.g. deletion)
+    LaunchedEffect(uiState.games) {
+        if (selectedIds.isNotEmpty()) {
+            val validIds = uiState.games.map { it.id }.toSet()
+            val pruned = selectedIds.intersect(validIds)
+            if (pruned.size != selectedIds.size) {
+                selectedIds = pruned
+            }
+        }
+    }
+
+    LaunchedEffect(isMultiSelectMode) {
+        onSelectionModeChange(isMultiSelectMode)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onSelectionModeChange(false) }
+    }
+
+    BackHandler(enabled = isMultiSelectMode) {
+        selectedIds = emptySet()
+    }
+
+    val toggleSelection: (String) -> Unit = { gameId ->
+        selectedIds = if (gameId in selectedIds) {
+            selectedIds - gameId
+        } else {
+            selectedIds + gameId
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Surface(color = MaterialTheme.colorScheme.surface) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-            ) {
+        if (isMultiSelectMode) {
+            // Google Material 3 Contextual Action Bar for multi-select batch editing
+            Surface(color = MaterialTheme.colorScheme.primaryContainer) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "GalLog",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            GoogleFourColorDots()
+                    IconButton(onClick = { selectedIds = emptySet() }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "退出多选",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Text(
+                        text = "已选 ${selectedIds.size} 项",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (selectedIds.size == 1) {
+                        val singleId = selectedIds.first()
+                        val singleGame = uiState.games.find { it.id == singleId }
+                        if (singleGame != null) {
+                            IconButton(onClick = { editingGame = singleGame }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = "编辑作品",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "${uiState.games.size} 部作品 · 已通 ${uiState.games.sumOf { it.clearedRouteCount }} 条角色线",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+
+                    val visibleIds = uiState.filteredGames.map { it.id }.toSet()
+                    val allVisibleSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedIds }
+                    IconButton(
+                        onClick = {
+                            selectedIds = if (allVisibleSelected) emptySet() else selectedIds + visibleIds
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.SelectAll,
+                            contentDescription = if (allVisibleSelected) "取消全选" else "全选当前列表",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
 
                     Box {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.clickable { sortMenuExpanded = true }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                    contentDescription = "排序",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = uiState.sortOption.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
+                        IconButton(onClick = { batchStatusMenuExpanded = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Label,
+                                contentDescription = "批量修改状态",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
                         }
                         DropdownMenu(
-                            expanded = sortMenuExpanded,
-                            onDismissRequest = { sortMenuExpanded = false }
+                            expanded = batchStatusMenuExpanded,
+                            onDismissRequest = { batchStatusMenuExpanded = false }
                         ) {
-                            SortOption.entries.forEach { option ->
+                            GameStatus.entries.forEach { status ->
                                 DropdownMenuItem(
                                     text = {
-                                        Text(
-                                            text = if (uiState.sortOption == option) "✓ ${option.label}" else option.label,
-                                            fontWeight = if (uiState.sortOption == option) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (uiState.sortOption == option) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            }
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(status.colorHex))
+                                            )
+                                            Text("设为「${status.label}」")
+                                        }
                                     },
                                     onClick = {
-                                        onSortOptionChange(option)
-                                        sortMenuExpanded = false
+                                        batchStatusMenuExpanded = false
+                                        val targets = selectedIds
+                                        selectedIds = emptySet()
+                                        onBatchUpdateStatus(targets, status)
                                     }
                                 )
                             }
                         }
                     }
+
+                    IconButton(onClick = { showBatchDeleteConfirm = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "批量删除",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Google Pill Search Bar
-                Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
+            }
+        } else {
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
-                    TextField(
-                        value = uiState.searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        placeholder = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "GalLog",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                GoogleFourColorDots()
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "搜索作品、社团、角色或标签",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "${uiState.games.size} 部作品 · 已通 ${uiState.games.sumOf { it.clearedRouteCount }} 条角色线 · 长按卡片可编辑",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        trailingIcon = {
-                            if (uiState.searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { onSearchQueryChange("") }) {
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.clickable { sortMenuExpanded = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Clear,
-                                        contentDescription = "清除",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                        contentDescription = "排序",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = uiState.sortOption.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }
-                        },
-                        singleLine = true,
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            disabledContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                            disabledIndicatorColor = Color.Transparent
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Status Filter Chips
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        FilterChip(
-                            selected = uiState.selectedStatusFilter == null,
-                            onClick = { onStatusFilterChange(null) },
-                            label = { Text("全部 (${uiState.games.size})") },
-                            shape = RoundedCornerShape(8.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = uiState.selectedStatusFilter == null,
-                                borderColor = MaterialTheme.colorScheme.outlineVariant
-                            )
-                        )
-                    }
-                    items(GameStatus.entries) { status ->
-                        val count = uiState.games.count { it.status == status }
-                        val selected = uiState.selectedStatusFilter == status
-                        val statusColor = Color(status.colorHex)
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                onStatusFilterChange(if (selected) null else status)
-                            },
-                            label = { Text("${status.label} ($count)") },
-                            shape = RoundedCornerShape(8.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = statusColor.copy(alpha = 0.14f),
-                                selectedLabelColor = statusColor
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = selected,
-                                borderColor = MaterialTheme.colorScheme.outlineVariant,
-                                selectedBorderColor = statusColor.copy(alpha = 0.35f)
-                            )
-                        )
-                    }
-                }
-
-                // Tag Filter Chips
-                if (uiState.allTags.isNotEmpty() || uiState.hasActiveFilters) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(top = 6.dp)
-                    ) {
-                        if (uiState.hasActiveFilters) {
-                            item {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
-                                    modifier = Modifier.clickable(onClick = onResetFilters)
-                                ) {
-                                    Text(
-                                        text = "重置筛选",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false }
+                            ) {
+                                SortOption.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (uiState.sortOption == option) "✓ ${option.label}" else option.label,
+                                                fontWeight = if (uiState.sortOption == option) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (uiState.sortOption == option) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                }
+                                            )
+                                        },
+                                        onClick = {
+                                            onSortOptionChange(option)
+                                            sortMenuExpanded = false
+                                        }
                                     )
                                 }
                             }
                         }
-                        items(uiState.allTags.take(12)) { tag ->
-                            val selected = uiState.selectedTagFilter == tag
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                                },
-                                modifier = Modifier.clickable { onTagFilterChange(tag) }
-                            ) {
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Google Pill Search Bar
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        TextField(
+                            value = uiState.searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            placeholder = {
                                 Text(
-                                    text = "#$tag",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    text = "搜索作品、社团、角色或标签",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            trailingIcon = {
+                                if (uiState.searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { onSearchQueryChange("") }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Clear,
+                                            contentDescription = "清除",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                disabledContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Status Filter Chips
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            FilterChip(
+                                selected = uiState.selectedStatusFilter == null,
+                                onClick = { onStatusFilterChange(null) },
+                                label = { Text("全部 (${uiState.games.size})") },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = uiState.selectedStatusFilter == null,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            )
+                        }
+                        items(GameStatus.entries) { status ->
+                            val count = uiState.games.count { it.status == status }
+                            val selected = uiState.selectedStatusFilter == status
+                            val statusColor = Color(status.colorHex)
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    onStatusFilterChange(if (selected) null else status)
+                                },
+                                label = { Text("${status.label} ($count)") },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = statusColor.copy(alpha = 0.14f),
+                                    selectedLabelColor = statusColor
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    selectedBorderColor = statusColor.copy(alpha = 0.35f)
+                                )
+                            )
+                        }
+                    }
+
+                    // Tag Filter Chips
+                    if (uiState.allTags.isNotEmpty() || uiState.hasActiveFilters) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) {
+                            if (uiState.hasActiveFilters) {
+                                item {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                                        modifier = Modifier.clickable(onClick = onResetFilters)
+                                    ) {
+                                        Text(
+                                            text = "重置筛选",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            items(uiState.allTags.take(12)) { tag ->
+                                val selected = uiState.selectedTagFilter == tag
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                    },
+                                    modifier = Modifier.clickable { onTagFilterChange(tag) }
+                                ) {
+                                    Text(
+                                        text = "#$tag",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -333,8 +515,298 @@ fun LibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(uiState.filteredGames, key = { it.id }) { game ->
-                    GameLibraryCard(game = game, onClick = { onGameClick(game.id) })
+                    GameLibraryCard(
+                        game = game,
+                        isMultiSelectMode = isMultiSelectMode,
+                        isSelected = game.id in selectedIds,
+                        onClick = {
+                            if (isMultiSelectMode) {
+                                toggleSelection(game.id)
+                            } else {
+                                onGameClick(game.id)
+                            }
+                        },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (isMultiSelectMode) {
+                                toggleSelection(game.id)
+                            } else {
+                                actionSheetGameId = game.id
+                            }
+                        }
+                    )
                 }
+            }
+        }
+    }
+
+    // Long-press quick-action ModalBottomSheet
+    val sheetGame = actionSheetGameId?.let { id -> uiState.games.find { it.id == id } }
+    if (sheetGame != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { actionSheetGameId = null },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Header preview of the long-pressed game
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(48.dp)
+                            .height(64.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        GalLogImage(
+                            urlOrPath = sheetGame.coverUrl,
+                            contentDescription = sheetGame.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Text(
+                                text = sheetGame.title.take(2),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = sheetGame.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val infoParts = listOfNotNull(
+                            sheetGame.brand.takeIf { it.isNotBlank() },
+                            sheetGame.status.label,
+                            sheetGame.rating.takeIf { it > 0f }?.let { "★ ${String.format(Locale.US, "%.1f", it)}" },
+                            "${String.format(Locale.US, "%.1f", sheetGame.playHours)}h"
+                        ).joinToString(" · ")
+                        Text(
+                            text = infoParts,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Quick status switcher
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "快速切换状态",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(GameStatus.entries) { status ->
+                            val selected = sheetGame.status == status
+                            val stColor = Color(status.colorHex)
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onQuickStatusChange(sheetGame.id, status) },
+                                label = { Text(status.label, fontSize = 12.sp) },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = stColor.copy(alpha = 0.16f),
+                                    selectedLabelColor = stColor
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    selectedBorderColor = stColor.copy(alpha = 0.4f)
+                                )
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                SheetActionItem(
+                    icon = Icons.Outlined.Edit,
+                    title = "编辑作品信息",
+                    subtitle = "修改名称、社团、评分、时长、标签、封面与简介",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        actionSheetGameId = null
+                        editingGame = sheetGame
+                    }
+                )
+
+                SheetActionItem(
+                    icon = Icons.Outlined.AutoFixHigh,
+                    title = if (uiState.isEnrichingArtwork) "正在联网补全中..." else "一键联网补全封面与立绘",
+                    subtitle = "自动从 VNDB / Bangumi 匹配缺失的封面与角色立绘",
+                    tint = MaterialTheme.colorScheme.primary,
+                    enabled = !uiState.isEnrichingArtwork,
+                    onClick = {
+                        actionSheetGameId = null
+                        onEnrichArtwork(sheetGame.id)
+                    }
+                )
+
+                SheetActionItem(
+                    icon = Icons.Outlined.Checklist,
+                    title = "多选批量管理",
+                    subtitle = "同时勾选多部作品，批量切换游玩状态或删除",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        actionSheetGameId = null
+                        selectedIds = setOf(sheetGame.id)
+                    }
+                )
+
+                SheetActionItem(
+                    icon = Icons.Outlined.DeleteOutline,
+                    title = "删除该作品",
+                    subtitle = "移除作品记录及全部角色线进度",
+                    tint = MaterialTheme.colorScheme.error,
+                    onClick = {
+                        actionSheetGameId = null
+                        deleteConfirmGame = sheetGame
+                    }
+                )
+            }
+        }
+    }
+
+    // Shared EditGameInfoDialog launched from long-press sheet or single-selection top bar
+    editingGame?.let { target ->
+        EditGameInfoDialog(
+            game = target,
+            onDismiss = { editingGame = null },
+            onSave = { updated ->
+                onUpdateGame(updated)
+                editingGame = null
+                if (isMultiSelectMode) {
+                    selectedIds = emptySet()
+                }
+            }
+        )
+    }
+
+    // Single delete confirmation
+    deleteConfirmGame?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmGame = null },
+            title = { Text("删除作品记录") },
+            text = { Text("确定要删除《${target.title}》及其全部角色线进度吗？此操作无法撤销。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = target.id
+                    deleteConfirmGame = null
+                    onDeleteGame(id)
+                }) { Text("确认删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmGame = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // Batch delete confirmation
+    if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text("批量删除作品") },
+            text = { Text("确定要删除已选中的 ${selectedIds.size} 部作品及其角色线进度吗？此操作无法撤销。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val targets = selectedIds
+                    showBatchDeleteConfirm = false
+                    selectedIds = emptySet()
+                    onBatchDelete(targets)
+                }) { Text("确认删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SheetActionItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    tint: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(tint.copy(alpha = if (enabled) 0.12f else 0.06f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (enabled) tint else tint.copy(alpha = 0.4f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = if (tint == MaterialTheme.colorScheme.error) {
+                        MaterialTheme.colorScheme.error
+                    } else if (enabled) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -423,10 +895,14 @@ private fun EmptyLibraryState(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GameLibraryCard(
     game: GameEntry,
-    onClick: () -> Unit
+    isMultiSelectMode: Boolean,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val statusColor = Color(game.status.colorHex)
     val activeRoutes = game.characters.filter { it.status == RouteStatus.IN_PROGRESS }
@@ -434,10 +910,23 @@ private fun GameLibraryCard(
     OutlinedCard(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.dp,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = if (isSelected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        )
     ) {
         Row(
             modifier = Modifier
@@ -506,7 +995,15 @@ private fun GameLibraryCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (game.rating > 0f) {
+                        if (isMultiSelectMode) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                contentDescription = if (isSelected) "已选中" else "未选中",
+                                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        } else if (game.rating > 0f) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Surface(
                                 shape = RoundedCornerShape(8.dp),

@@ -87,6 +87,54 @@ object GameDomainLogic {
     }
 
     /**
+     * Applies a game-level status change, automatically stamping [GameEntry.finishDate]
+     * when transitioning to [GameStatus.CLEARED] or [GameStatus.ALL_CLEAR] if not yet set.
+     */
+    fun applyGameStatusUpdate(
+        game: GameEntry,
+        newStatus: GameStatus,
+        today: String
+    ): GameEntry {
+        val shouldStampFinish = (newStatus == GameStatus.CLEARED || newStatus == GameStatus.ALL_CLEAR) &&
+            game.finishDate.isBlank()
+        return game.copy(
+            status = newStatus,
+            finishDate = if (shouldStampFinish) today else game.finishDate
+        )
+    }
+
+    /**
+     * Batch-updates the status of all games whose IDs are in [targetIds].
+     */
+    fun applyBatchStatusUpdate(
+        games: List<GameEntry>,
+        targetIds: Set<String>,
+        newStatus: GameStatus,
+        today: String,
+        timestampMs: Long
+    ): List<GameEntry> {
+        if (targetIds.isEmpty()) return games
+        return games.map { g ->
+            if (g.id in targetIds) {
+                applyGameStatusUpdate(g, newStatus, today).copy(updatedAt = timestampMs)
+            } else {
+                g
+            }
+        }
+    }
+
+    /**
+     * Batch-deletes all games whose IDs are in [targetIds].
+     */
+    fun applyBatchDelete(
+        games: List<GameEntry>,
+        targetIds: Set<String>
+    ): List<GameEntry> {
+        if (targetIds.isEmpty()) return games
+        return games.filterNot { it.id in targetIds }
+    }
+
+    /**
      * Merges or overwrites games during backup import.
      * In merge mode, entries whose ID already exists locally are skipped and new entries are prepended.
      */

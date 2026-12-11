@@ -75,6 +75,7 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
     var selectedGameId by rememberSaveable { mutableStateOf<String?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var isLibrarySelectionMode by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.settings.darkTheme) {
         val style = if (uiState.settings.darkTheme) {
@@ -127,7 +128,7 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                 containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 floatingActionButton = {
-                    if (currentTab == 0 && !uiState.isLoading) {
+                    if (currentTab == 0 && !uiState.isLoading && !isLibrarySelectionMode) {
                         ExtendedFloatingActionButton(
                             onClick = { showAddDialog = true },
                             icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
@@ -218,7 +219,17 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                                 onSortOptionChange = { vm.setSortOption(it) },
                                 onResetFilters = { vm.resetFilters() },
                                 onGameClick = { selectedGameId = it },
-                                onOpenAddDialog = { showAddDialog = true }
+                                onOpenAddDialog = { showAddDialog = true },
+                                onUpdateGame = { updated ->
+                                    vm.addOrUpdateGame(updated)
+                                    vm.showToast("已保存「${updated.title}」")
+                                },
+                                onQuickStatusChange = { gameId, status -> vm.updateGameStatus(gameId, status) },
+                                onEnrichArtwork = { gameId -> vm.enrichGameArtwork(gameId) },
+                                onDeleteGame = { gameId -> vm.deleteGame(gameId) },
+                                onBatchUpdateStatus = { ids, status -> vm.batchUpdateGameStatus(ids, status) },
+                                onBatchDelete = { ids -> vm.batchDeleteGames(ids) },
+                                onSelectionModeChange = { active -> isLibrarySelectionMode = active }
                             )
 
                             1 -> DashboardScreen(

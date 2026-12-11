@@ -327,7 +327,7 @@ fun SettingsScreen(
                     icon = Icons.Outlined.CloudSync
                 ) {
                     Text(
-                        text = "默认优先抓取 2DFan；若遇站点域名变更或防护验证，可切换镜像域名或填写 Cookie，并在需要时自动通过 Bangumi 补全封面与角色头像。",
+                        text = "默认优先抓取 2DFan；若遇站点域名变更或防护验证，可切换镜像域名或填写 Cookie，并在需要时自动通过 VNDB / Bangumi 补全封面与角色立绘。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -242,7 +242,12 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addOrUpdateGame(game: GameEntry) {
-        val updatedEntry = game.copy(updatedAt = System.currentTimeMillis())
+        val normalized = GameDomainLogic.applyGameStatusUpdate(
+            game = game,
+            newStatus = game.status,
+            today = repository.todayString()
+        )
+        val updatedEntry = normalized.copy(updatedAt = System.currentTimeMillis())
         _uiState.update { state ->
             val exists = state.games.any { it.id == updatedEntry.id }
             val newGames = if (exists) {
@@ -254,6 +259,59 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 games = newGames,
                 selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter)
+            )
+        }
+    }
+
+    fun updateGameStatus(gameId: String, newStatus: GameStatus) {
+        val today = repository.todayString()
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            val target = state.games.find { it.id == gameId } ?: return@update state
+            if (target.status == newStatus) return@update state
+            val updated = GameDomainLogic.applyGameStatusUpdate(target, newStatus, today).copy(updatedAt = now)
+            val newGames = state.games.map { if (it.id == gameId) updated else it }
+            persist(newGames, state.settings)
+            state.copy(
+                games = newGames,
+                toastMessage = "已将「${target.title}」设为${newStatus.label}"
+            )
+        }
+    }
+
+    fun batchUpdateGameStatus(gameIds: Set<String>, newStatus: GameStatus) {
+        if (gameIds.isEmpty()) return
+        val today = repository.todayString()
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            val affected = state.games.count { it.id in gameIds }
+            if (affected == 0) return@update state
+            val newGames = GameDomainLogic.applyBatchStatusUpdate(
+                games = state.games,
+                targetIds = gameIds,
+                newStatus = newStatus,
+                today = today,
+                timestampMs = now
+            )
+            persist(newGames, state.settings)
+            state.copy(
+                games = newGames,
+                toastMessage = "已将 $affected 部作品状态更新为「${newStatus.label}」"
+            )
+        }
+    }
+
+    fun batchDeleteGames(gameIds: Set<String>) {
+        if (gameIds.isEmpty()) return
+        _uiState.update { state ->
+            val removedCount = state.games.count { it.id in gameIds }
+            if (removedCount == 0) return@update state
+            val newGames = GameDomainLogic.applyBatchDelete(state.games, gameIds)
+            persist(newGames, state.settings)
+            state.copy(
+                games = newGames,
+                selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter),
+                toastMessage = "已删除 $removedCount 部作品"
             )
         }
     }
