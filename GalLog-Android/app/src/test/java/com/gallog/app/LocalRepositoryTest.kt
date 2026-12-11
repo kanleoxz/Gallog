@@ -26,6 +26,8 @@ class LocalRepositoryTest {
 
         val initial = repo.loadState()
         assertEquals(3, initial.games.size)
+        assertTrue(initial.games.all { it.coverUrl.startsWith("https://t.vndb.org/") })
+        assertTrue(initial.games.flatMap { it.characters }.all { it.avatarUrl.startsWith("https://t.vndb.org/") })
         assertTrue(repo.todayString().matches(Regex("\\d{4}-\\d{2}-\\d{2}")))
 
         val custom = initial.copy(
@@ -100,5 +102,36 @@ class LocalRepositoryTest {
         assertTrue(csv.contains("\"含\"\"引号\"\"的作品\""))
         assertTrue(csv.contains("\"9.5\""))
         assertTrue(csv.contains("\"第一行 第二行 第三行\""))
+    }
+
+    @Test
+    fun loadState_autoRepairsLegacyBrokenSampleUrlsAndBlankCharacterAvatars() {
+        val dir = tempFolder.newFolder("migrate")
+        val repo = LocalRepository(dir)
+        val brokenPayload = BackupPayload(
+            version = 1,
+            exportedAt = "2026-12-09",
+            games = listOf(
+                GameEntry(
+                    id = "legacy-1",
+                    title = "千恋*万花",
+                    coverUrl = "https://lain.bgm.tv/pic/cover/l/9e/51/173517_8M77d.jpg",
+                    playHours = 25.0f,
+                    review = "用户自定义评价必须保留",
+                    characters = listOf(
+                        CharacterRoute(name = "丛雨", avatarUrl = "", note = "保留备注")
+                    )
+                )
+            )
+        )
+        repo.saveState(brokenPayload)
+
+        val migrated = repo.loadState()
+        val game = migrated.games.first()
+        assertEquals("https://t.vndb.org/cv/46/80746.jpg", game.coverUrl)
+        assertEquals(25.0f, game.playHours, 0.001f)
+        assertEquals("用户自定义评价必须保留", game.review)
+        assertEquals("https://t.vndb.org/ch/06/95006.jpg", game.characters.first().avatarUrl)
+        assertEquals("保留备注", game.characters.first().note)
     }
 }

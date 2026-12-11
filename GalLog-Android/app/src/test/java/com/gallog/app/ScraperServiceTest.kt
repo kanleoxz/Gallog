@@ -323,4 +323,76 @@ class ScraperServiceTest {
         assertEquals(1, entry.characters.size)
         assertEquals("https://cdn.example.com/charA.jpg", entry.characters.first().avatarUrl)
     }
+
+    @Test
+    fun searchAndDetail2DFan_parsesModernSubjectCardAndEnrichesFromVndbFirst() = runTest {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when {
+                    request.path?.startsWith("/subjects/search") == true -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            <html><body>
+                              <div class="subject-card" id="subject_card_3100">
+                                <div class="subject-card-cover">
+                                  <a href="/subjects/3100">
+                                    <img src="https://img.achost.top/uploads/subjects/packages/normal_test.jpg" />
+                                  </a>
+                                </div>
+                                <h3 class="subject-card-title"><a href="/subjects/3100">千恋＊万花</a></h3>
+                                <div class="subject-card-meta">
+                                  <span class="subject-card-meta-item">品牌: ゆずソフト</span>
+                                  <span class="subject-card-meta-item">发售日期: 2016-07-29</span>
+                                </div>
+                              </div>
+                            </body></html>
+                            """.trimIndent()
+                        )
+
+                    request.path == "/subjects/3100" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            <html><body>
+                              <h1 class="subject-title">千恋＊万花</h1>
+                              <div class="subject-cover">
+                                <img class="subject-cover-img" src="https://img.achost.top/uploads/subjects/packages/full_test.jpg" />
+                              </div>
+                              <dl class="subject-meta-list">
+                                <div class="meta-row"><dt>品牌</dt><dd>ゆずソフト</dd></div>
+                                <div class="meta-row"><dt>发售日期</dt><dd>2016-07-29</dd></div>
+                              </dl>
+                            </body></html>
+                            """.trimIndent()
+                        )
+
+                    request.path == "/kana/vn" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"results":[{"id":"v19073","title":"Senren * Banka","alttitle":"千恋＊万花","released":"2016-07-29","image":{"url":"https://t.vndb.org/cv/46/80746.jpg"},"developers":[{"name":"Yuzusoft"}]}]}""")
+
+                    request.path == "/kana/character" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"results":[{"id":"c1","name":"Murasame","original":"ムラサメ","image":{"url":"https://t.vndb.org/ch/06/95006.jpg"},"vns":[{"id":"v19073","role":"primary"}]}]}""")
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val searchRes = service.searchGames("千恋万花", DataSourceMode.TWODFAN_ONLY, AppSettings(twoDFanDomain = baseUrl))
+        assertEquals(1, searchRes.candidates.size)
+        val cand = searchRes.candidates.first()
+        assertEquals("千恋＊万花", cand.title)
+        assertEquals("https://img.achost.top/uploads/subjects/packages/normal_test.jpg", cand.coverUrl)
+
+        val detail = service.fetchFullGameDetails(cand, AppSettings(twoDFanDomain = baseUrl))
+        assertEquals("https://img.achost.top/uploads/subjects/packages/full_test.jpg", detail.coverUrl)
+        assertEquals("ゆずソフト", detail.brand)
+        assertEquals("2016-07-29", detail.releaseDate)
+        assertEquals("2DFan + VNDB", detail.sourceName)
+        assertEquals(1, detail.characters.size)
+        assertEquals("https://t.vndb.org/ch/06/95006.jpg", detail.characters.first().avatarUrl)
+    }
 }

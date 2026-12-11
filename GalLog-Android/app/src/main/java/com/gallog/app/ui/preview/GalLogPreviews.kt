@@ -76,15 +76,18 @@ fun GameDetailScreenLightPreview() {
     GalLogTheme(darkTheme = false) {
         GameDetailScreen(
             game = state.games[1],
+            isEnrichingArtwork = false,
             snackbarHostState = snackbarHostState,
             onBack = {},
             onUpdateGame = {},
             onUpdateReview = {},
+            onEnrichArtwork = {},
             onDeleteGame = {},
             onUpdateRouteStatus = { _, _ -> },
             onToggleFavorite = {},
             onUpdateCharacterNote = { _, _ -> },
-            onAddCustomCharacter = { _, _, _, _ -> },
+            onUpdateCharacterAvatar = { _, _ -> },
+            onAddCustomCharacter = { _, _, _, _, _ -> },
             onRemoveCharacter = {}
         )
     }

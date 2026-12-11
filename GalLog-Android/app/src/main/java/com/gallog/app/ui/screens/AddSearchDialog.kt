@@ -59,9 +59,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
 import com.gallog.app.data.DataSourceMode
 import com.gallog.app.data.SearchCandidate
+import com.gallog.app.ui.components.GalLogImage
 import com.gallog.app.ui.viewmodel.GalLogUiState
 
 @Composable
@@ -333,14 +333,12 @@ private fun CandidateRow(
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                if (candidate.coverUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = candidate.coverUrl,
-                        contentDescription = candidate.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
+                GalLogImage(
+                    urlOrPath = candidate.coverUrl,
+                    contentDescription = candidate.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                ) {
                     Icon(
                         imageVector = Icons.Outlined.CloudDownload,
                         contentDescription = null,

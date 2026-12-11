@@ -103,10 +103,12 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
         if (activeGame != null) {
             GameDetailScreen(
                 game = activeGame,
+                isEnrichingArtwork = uiState.isEnrichingArtwork,
                 snackbarHostState = snackbarHostState,
                 onBack = { selectedGameId = null },
                 onUpdateGame = { vm.addOrUpdateGame(it) },
                 onUpdateReview = { review -> vm.updateGameReview(activeGame.id, review) },
+                onEnrichArtwork = { vm.enrichGameArtwork(activeGame.id) },
                 onDeleteGame = {
                     vm.deleteGame(activeGame.id)
                     selectedGameId = null
@@ -114,8 +116,9 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                 onUpdateRouteStatus = { charId, st -> vm.updateRouteStatus(activeGame.id, charId, st) },
                 onToggleFavorite = { charId -> vm.toggleCharacterFavorite(activeGame.id, charId) },
                 onUpdateCharacterNote = { charId, note -> vm.updateCharacterNote(activeGame.id, charId, note) },
-                onAddCustomCharacter = { name, cv, role, desc ->
-                    vm.addCustomCharacter(activeGame.id, name, cv, role, desc)
+                onUpdateCharacterAvatar = { charId, avatar -> vm.updateCharacterAvatar(activeGame.id, charId, avatar) },
+                onAddCustomCharacter = { name, cv, role, desc, avatar ->
+                    vm.addCustomCharacter(activeGame.id, name, cv, role, desc, avatar)
                 },
                 onRemoveCharacter = { charId -> vm.removeCharacter(activeGame.id, charId) }
             )

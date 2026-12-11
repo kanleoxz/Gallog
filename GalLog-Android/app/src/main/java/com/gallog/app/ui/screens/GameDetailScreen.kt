@@ -1,11 +1,11 @@
 package com.gallog.app.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,13 +22,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Favorite
@@ -36,6 +39,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -77,12 +81,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
+import com.gallog.app.ui.components.GalLogImage
 import com.gallog.app.ui.components.ShareCardGenerator
+import com.gallog.app.ui.components.copyUriToPrivateImage
 import com.gallog.app.ui.theme.GoogleBlue
 import com.gallog.app.ui.theme.GoogleGreen
 import com.gallog.app.ui.theme.GoogleRed
@@ -95,15 +100,18 @@ import kotlin.math.roundToInt
 @Composable
 fun GameDetailScreen(
     game: GameEntry,
+    isEnrichingArtwork: Boolean,
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
     onUpdateGame: (GameEntry) -> Unit,
     onUpdateReview: (String) -> Unit,
+    onEnrichArtwork: () -> Unit,
     onDeleteGame: () -> Unit,
     onUpdateRouteStatus: (String, RouteStatus) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onUpdateCharacterNote: (String, String) -> Unit,
-    onAddCustomCharacter: (String, String, String, String) -> Unit,
+    onUpdateCharacterAvatar: (String, String) -> Unit,
+    onAddCustomCharacter: (String, String, String, String, String) -> Unit,
     onRemoveCharacter: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -138,6 +146,10 @@ fun GameDetailScreen(
         }
     }
 
+    val missingAnyArtwork = game.coverUrl.isBlank() ||
+        game.characters.isEmpty() ||
+        game.characters.any { it.avatarUrl.isBlank() }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -163,6 +175,19 @@ fun GameDetailScreen(
                         }
                     },
                     actions = {
+                        IconButton(
+                            enabled = !isEnrichingArtwork,
+                            onClick = onEnrichArtwork
+                        ) {
+                            if (isEnrichingArtwork) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Outlined.AutoFixHigh, contentDescription = "联网补全封面与立绘")
+                            }
+                        }
                         IconButton(onClick = { showEditGameDialog = true }) {
                             Icon(Icons.Outlined.Edit, contentDescription = "编辑作品信息")
                         }
@@ -207,21 +232,20 @@ fun GameDetailScreen(
                         Row(modifier = Modifier.fillMaxWidth()) {
                             Box(
                                 modifier = Modifier
-                                    .width(100.dp)
-                                    .height(140.dp)
+                                    .width(104.dp)
+                                    .height(146.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                    .clickable { showEditGameDialog = true },
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (game.coverUrl.isNotBlank()) {
-                                    AsyncImage(
-                                        model = game.coverUrl,
-                                        contentDescription = game.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
+                                GalLogImage(
+                                    urlOrPath = game.coverUrl,
+                                    contentDescription = game.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
                                     Text(
                                         text = game.title.take(2),
                                         style = MaterialTheme.typography.headlineSmall,
@@ -274,6 +298,28 @@ fun GameDetailScreen(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
+                            }
+                        }
+
+                        if (missingAnyArtwork) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            FilledTonalButton(
+                                enabled = !isEnrichingArtwork,
+                                onClick = onEnrichArtwork,
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoFixHigh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isEnrichingArtwork) "正在联网补全封面与立绘..." else "一键联网补全封面与角色立绘",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
                             }
                         }
 
@@ -422,7 +468,7 @@ fun GameDetailScreen(
                         ) {
                             Column {
                                 Text(
-                                    text = "角色与剧情线进度",
+                                    text = "角色立绘与剧情线进度",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -463,7 +509,7 @@ fun GameDetailScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "暂未获取到角色列表，点击上方「+ 添加角色」即可手动补充攻略路线。",
+                            text = "暂未获取到角色列表，点击上方「一键联网补全」或「+ 添加角色」即可补充立绘与攻略路线。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp)
@@ -608,6 +654,18 @@ fun GameDetailScreen(
         var cCv by remember { mutableStateOf("") }
         var cRole by remember { mutableStateOf("女主角") }
         var cDesc by remember { mutableStateOf("") }
+        var cAvatar by remember { mutableStateOf("") }
+        val pickCharImgLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.GetContent()
+        ) { uri ->
+            if (uri != null) {
+                scope.launch {
+                    copyUriToPrivateImage(context, uri)?.let { savedPath ->
+                        cAvatar = savedPath
+                    }
+                }
+            }
+        }
         AlertDialog(
             onDismissRequest = { showAddCharDialog = false },
             title = { Text("新增角色 / 剧情线") },
@@ -619,13 +677,23 @@ fun GameDetailScreen(
                     OutlinedTextField(value = cName, onValueChange = { cName = it }, label = { Text("角色名 / 路线名 *") }, singleLine = true)
                     OutlinedTextField(value = cCv, onValueChange = { cCv = it }, label = { Text("CV 声优（选填）") }, singleLine = true)
                     OutlinedTextField(value = cRole, onValueChange = { cRole = it }, label = { Text("定位（如：女主角 / True End）") }, singleLine = true)
+                    OutlinedTextField(value = cAvatar, onValueChange = { cAvatar = it }, label = { Text("立绘图片 URL（选填）") }, singleLine = true)
+                    OutlinedButton(
+                        onClick = { pickCharImgLauncher.launch("image/*") },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("从相册选择角色立绘", fontSize = 12.sp)
+                    }
                     OutlinedTextField(value = cDesc, onValueChange = { cDesc = it }, label = { Text("角色简介（选填）") }, maxLines = 3)
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onAddCustomCharacter(cName, cCv, cRole, cDesc)
+                        onAddCustomCharacter(cName, cCv, cRole, cDesc, cAvatar)
                         showAddCharDialog = false
                     },
                     enabled = cName.isNotBlank()
@@ -640,6 +708,19 @@ fun GameDetailScreen(
     selectedCharacterForDetail?.let { ch ->
         val latest = game.characters.find { it.id == ch.id } ?: ch
         var noteText by remember(latest.id) { mutableStateOf(latest.note) }
+        var avatarText by remember(latest.id, latest.avatarUrl) { mutableStateOf(latest.avatarUrl) }
+        val pickAvatarLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.GetContent()
+        ) { uri ->
+            if (uri != null) {
+                scope.launch {
+                    copyUriToPrivateImage(context, uri)?.let { savedPath ->
+                        avatarText = savedPath
+                    }
+                }
+            }
+        }
+
         AlertDialog(
             onDismissRequest = { selectedCharacterForDetail = null },
             title = {
@@ -662,6 +743,32 @@ fun GameDetailScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (avatarText.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            GalLogImage(
+                                urlOrPath = avatarText,
+                                contentDescription = latest.name,
+                                contentScale = ContentScale.Fit,
+                                alignment = Alignment.Center,
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                Text(
+                                    text = "立绘加载失败，可更换图片",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
                     if (latest.description.isNotBlank()) {
                         Text(latest.description, style = MaterialTheme.typography.bodySmall)
                     }
@@ -672,6 +779,26 @@ fun GameDetailScreen(
                             color = GoogleGreen
                         )
                     }
+
+                    OutlinedTextField(
+                        value = avatarText,
+                        onValueChange = { avatarText = it },
+                        label = { Text("角色立绘 URL / 本地路径") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedButton(
+                        onClick = { pickAvatarLauncher.launch("image/*") },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("从手机相册选择立绘", fontSize = 12.sp)
+                    }
+
                     OutlinedTextField(
                         value = noteText,
                         onValueChange = { noteText = it },
@@ -684,9 +811,12 @@ fun GameDetailScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    if (avatarText.trim() != latest.avatarUrl) {
+                        onUpdateCharacterAvatar(latest.id, avatarText)
+                    }
                     onUpdateCharacterNote(latest.id, noteText)
                     selectedCharacterForDetail = null
-                }) { Text("保存备注") }
+                }) { Text("保存") }
             },
             dismissButton = {
                 Row {
@@ -707,12 +837,27 @@ private fun EditGameInfoDialog(
     onDismiss: () -> Unit,
     onSave: (GameEntry) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var title by remember(game.id) { mutableStateOf(game.title) }
     var originalTitle by remember(game.id) { mutableStateOf(game.originalTitle) }
     var brand by remember(game.id) { mutableStateOf(game.brand) }
     var releaseDate by remember(game.id) { mutableStateOf(game.releaseDate) }
     var coverUrl by remember(game.id) { mutableStateOf(game.coverUrl) }
     var summary by remember(game.id) { mutableStateOf(game.summary) }
+
+    val pickCoverLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                copyUriToPrivateImage(context, uri)?.let { savedPath ->
+                    coverUrl = savedPath
+                }
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -726,7 +871,16 @@ private fun EditGameInfoDialog(
                 OutlinedTextField(value = originalTitle, onValueChange = { originalTitle = it }, label = { Text("原名") }, singleLine = true)
                 OutlinedTextField(value = brand, onValueChange = { brand = it }, label = { Text("开发社团") }, singleLine = true)
                 OutlinedTextField(value = releaseDate, onValueChange = { releaseDate = it }, label = { Text("发售日期") }, singleLine = true)
-                OutlinedTextField(value = coverUrl, onValueChange = { coverUrl = it }, label = { Text("封面图片 URL") }, singleLine = true)
+                OutlinedTextField(value = coverUrl, onValueChange = { coverUrl = it }, label = { Text("封面图片 URL / 本地路径") }, singleLine = true)
+                OutlinedButton(
+                    onClick = { pickCoverLauncher.launch("image/*") },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("从手机相册选择封面", fontSize = 12.sp)
+                }
                 OutlinedTextField(value = summary, onValueChange = { summary = it }, label = { Text("作品简介") }, maxLines = 4)
             }
         },
@@ -796,22 +950,23 @@ private fun CharacterRouteCard(
                     }
                 )
 
+                // Standing-art portrait thumbnail framed to TopCenter (face & upper body)
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
+                        .width(52.dp)
+                        .height(70.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.primaryContainer)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (character.avatarUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = character.avatarUrl,
-                            contentDescription = character.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
+                    GalLogImage(
+                        urlOrPath = character.avatarUrl,
+                        contentDescription = character.name,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                         Text(
                             text = character.name.take(1),
                             fontWeight = FontWeight.SemiBold,
@@ -841,6 +996,13 @@ private fun CharacterRouteCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (character.avatarUrl.isNotBlank()) {
+                        Text(
+                            text = "点击查看立绘与攻略备注",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }

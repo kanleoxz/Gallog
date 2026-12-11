@@ -61,10 +61,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
+import com.gallog.app.ui.components.GalLogImage
 import com.gallog.app.ui.theme.GoogleAmber
 import com.gallog.app.ui.theme.GoogleBlue
 import com.gallog.app.ui.theme.GoogleGreen
@@ -453,14 +453,12 @@ private fun GameLibraryCard(
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                if (game.coverUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = game.coverUrl,
-                        contentDescription = game.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
+                GalLogImage(
+                    urlOrPath = game.coverUrl,
+                    contentDescription = game.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                ) {
                     Text(
                         text = game.title.take(2),
                         style = MaterialTheme.typography.titleMedium,

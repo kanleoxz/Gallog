@@ -51,11 +51,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
 import com.gallog.app.ui.components.FourDimensionRadarChart
+import com.gallog.app.ui.components.GalLogImage
 import com.gallog.app.ui.components.HorizontalRankBar
 import com.gallog.app.ui.components.MonthlyTrendChart
 import com.gallog.app.ui.components.PieSlice
@@ -368,14 +368,13 @@ fun DashboardScreen(
                                                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            if (ch.avatarUrl.isNotBlank()) {
-                                                AsyncImage(
-                                                    model = ch.avatarUrl,
-                                                    contentDescription = ch.name,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            } else {
+                                            GalLogImage(
+                                                urlOrPath = ch.avatarUrl,
+                                                contentDescription = ch.name,
+                                                contentScale = ContentScale.Crop,
+                                                alignment = Alignment.TopCenter,
+                                                modifier = Modifier.fillMaxSize()
+                                            ) {
                                                 Text(
                                                     text = ch.name.take(1),
                                                     fontWeight = FontWeight.SemiBold,

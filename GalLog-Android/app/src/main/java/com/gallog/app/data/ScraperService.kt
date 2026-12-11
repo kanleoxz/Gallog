@@ -19,6 +19,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -47,7 +48,7 @@ class ScraperService(
     private val browserUserAgent =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-    private val apiUserAgent = "GalLogAndroid/1.0 (https://github.com/kanleoxz/Gallog)"
+    private val apiUserAgent = "GalLogAndroid/1.1 (https://github.com/kanleoxz/Gallog)"
 
     private val genericNoiseTags = setOf("PC", "GALGAME", "Galgame", "汉化", "游戏", "生肉", "官中")
 
@@ -81,18 +82,18 @@ class ScraperService(
                         statusNote = "已从 2DFan 获取 ${twoDFanRes.candidates.size} 条结果"
                     )
                 } else {
-                    val bgmRes = searchBangumi(trimmed)
-                    if (bgmRes.candidates.isNotEmpty()) {
-                        SearchResponse(
-                            candidates = bgmRes.candidates,
-                            statusNote = "2DFan 暂不可直连(${twoDFanRes.statusNote})，已自动通过 Bangumi 补全结果"
-                        )
-                    } else {
-                        val vndbRes = searchVndb(trimmed)
+                    val vndbRes = searchVndb(trimmed)
+                    if (vndbRes.candidates.isNotEmpty()) {
                         SearchResponse(
                             candidates = vndbRes.candidates,
-                            statusNote = if (vndbRes.candidates.isNotEmpty())
-                                "已通过 VNDB 备选源获取结果"
+                            statusNote = "2DFan 暂不可直连(${twoDFanRes.statusNote})，已自动通过 VNDB 获取 ${vndbRes.candidates.size} 条结果"
+                        )
+                    } else {
+                        val bgmRes = searchBangumi(trimmed)
+                        SearchResponse(
+                            candidates = bgmRes.candidates,
+                            statusNote = if (bgmRes.candidates.isNotEmpty())
+                                "已通过 Bangumi 备选源获取 ${bgmRes.candidates.size} 条结果"
                             else
                                 "未找到匹配条目，可尝试更换关键词或手动录入"
                         )
@@ -109,15 +110,24 @@ class ScraperService(
         when (candidate.source) {
             "2DFan" -> {
                 val base = fetch2DFanDetail(candidate, settings)
-                if (base.characters.isEmpty() || base.coverUrl.isBlank()) {
-                    tryEnrichFromBangumi(base)
+                if (base.characters.isEmpty() || base.coverUrl.isBlank() || base.characters.any { it.avatarUrl.isBlank() }) {
+                    enrichEntryInternal(base)
                 } else {
                     base
                 }
             }
 
-            "Bangumi" -> fetchBangumiDetail(candidate)
+            "Bangumi" -> {
+                val base = fetchBangumiDetail(candidate)
+                if (base.coverUrl.isBlank() || base.characters.isEmpty()) {
+                    tryEnrichFromVndb(base)
+                } else {
+                    base
+                }
+            }
+
             "VNDB" -> fetchVndbDetail(candidate)
+
             else -> GameEntry(
                 title = candidate.title,
                 originalTitle = candidate.originalTitle,
@@ -125,6 +135,26 @@ class ScraperService(
                 sourceName = candidate.source,
                 sourceUrl = candidate.detailUrl
             )
+        }
+    }
+
+    /**
+     * Public artwork/character enrichment entry point for existing or manually-added games.
+     * Prefers VNDB (directly accessible without VPN and includes standing art), then falls back to Bangumi.
+     */
+    suspend fun enrichGameArtwork(entry: GameEntry): GameEntry = withContext(Dispatchers.IO) {
+        enrichEntryInternal(entry)
+    }
+
+    private fun enrichEntryInternal(entry: GameEntry): GameEntry {
+        val afterVndb = tryEnrichFromVndb(entry)
+        val stillMissingArtwork = afterVndb.coverUrl.isBlank() ||
+            afterVndb.characters.isEmpty() ||
+            afterVndb.characters.all { it.avatarUrl.isBlank() }
+        return if (stillMissingArtwork) {
+            tryEnrichFromBangumi(afterVndb)
+        } else {
+            afterVndb
         }
     }
 
@@ -167,14 +197,15 @@ class ScraperService(
                 val results = mutableListOf<SearchCandidate>()
                 val seenIds = mutableSetOf<String>()
 
-                val cards = doc.select("li.media, div.media, div.subject-item, div.span10 li")
+                val cards = doc.select("div.subject-card, li.media, div.media, div.subject-item, div.span10 li")
                 for (card in cards) {
                     val link = card.selectFirst("a[href*=/subjects/]") ?: continue
                     val href = link.absUrl("href")
                     val idMatch = Regex("/subjects/(\\d+)").find(href) ?: continue
                     val subjectId = idMatch.groupValues[1]
 
-                    val titleText = (card.selectFirst("h4.media-heading a")?.text()?.takeIf { it.isNotBlank() }
+                    val titleText = (card.selectFirst("h3.subject-card-title a")?.text()?.takeIf { it.isNotBlank() }
+                        ?: card.selectFirst("h4.media-heading a")?.text()?.takeIf { it.isNotBlank() }
                         ?: card.selectFirst("h4 a")?.text()?.takeIf { it.isNotBlank() }
                         ?: card.selectFirst(".subject-title")?.text()?.takeIf { it.isNotBlank() }
                         ?: card.select("a[href*=/subjects/$subjectId]")
@@ -182,11 +213,17 @@ class ScraperService(
                         ?.trim().orEmpty()
                     if (titleText.isBlank() || !seenIds.add(subjectId)) continue
 
-                    val imgEl = card.selectFirst("img")
+                    val imgEl = card.selectFirst(".subject-card-cover img") ?: card.selectFirst("img")
                     val cover = imgEl?.let { extractImageUrl(it, domain) }.orEmpty()
 
-                    val subtitle = card.select("p.tags, span.muted, p.muted, .subject-meta")
-                        .text().trim().take(80)
+                    val modernMeta = card.select(".subject-card-meta-item")
+                        .take(2)
+                        .map { it.text().replace(Regex("\\s+"), " ").trim() }
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                    val subtitle = modernMeta.ifBlank {
+                        card.select("p.tags, span.muted, p.muted, .subject-meta").text().trim()
+                    }.take(80)
 
                     results.add(
                         SearchCandidate(
@@ -270,12 +307,34 @@ class ScraperService(
                         val ogImg = doc.selectFirst("meta[property=og:image]")?.let {
                             normalizeImageUrl(it.attr("content"), domain)
                         }.orEmpty()
-                        val coverImg = doc.selectFirst("img.img-polaroid, .subject-cover img, #subject-cover img")
+                        val coverImg = doc.selectFirst("img.subject-cover-img, .subject-cover img, img.img-polaroid, #subject-cover img")
                             ?.let { extractImageUrl(it, domain) }
                             .orEmpty()
                         if (coverImg.isNotBlank()) coverUrl = coverImg
                         else if (ogImg.isNotBlank()) coverUrl = ogImg
 
+                        // Modern 2DFan dl.subject-meta-list
+                        for (row in doc.select("dl.subject-meta-list .meta-row")) {
+                            val key = row.selectFirst("dt")?.text()?.trim().orEmpty()
+                            val value = row.selectFirst("dd")?.text()?.trim().orEmpty()
+                            if (value.isBlank()) continue
+                            when {
+                                key.contains("品牌") || key.contains("会社") || key.contains("制作") -> {
+                                    if (brand.isBlank()) brand = value
+                                }
+                                key.contains("发售") || key.contains("发行") -> {
+                                    if (releaseDate.isBlank()) {
+                                        releaseDate = Regex("\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}")
+                                            .find(value)?.value?.replace("/", "-")?.replace(".", "-") ?: value
+                                    }
+                                }
+                                key.contains("原名") || key.contains("又名") -> {
+                                    if (originalTitle.isBlank()) originalTitle = value
+                                }
+                            }
+                        }
+
+                        // Legacy 2DFan metadata lines
                         val metaTextLines = doc.select("p.tags, .control-group, .subject-info p, .subject-info li")
                             .map { it.text().trim() }
                         for (line in metaTextLines) {
@@ -300,12 +359,12 @@ class ScraperService(
                             }
                         }
 
-                        doc.select("a[href*=/tags/], span.label, .subject-tags a").forEach { el ->
+                        doc.select(".subject-tags a, span.label, p.tags a[href*=/tags/]").forEach { el ->
                             val t = el.text().trim()
                             if (t.length in 1..12 && !tags.contains(t)) tags.add(t)
                         }
 
-                        summary = doc.selectFirst(".subject-intro, #subject-intro, meta[name=description]")
+                        summary = doc.selectFirst(".subject-intro, #subject-intro, .intro-content, meta[name=description]")
                             ?.let { if (it.tagName() == "meta") it.attr("content") else it.text() }
                             ?.trim().orEmpty()
 
@@ -532,6 +591,7 @@ class ScraperService(
                             val imagesObj = obj["images"].asObjectOrNull()
                             val avatar = normalizeImageUrl(
                                 imagesObj?.get("medium").asStringOrEmpty()
+                                    .ifBlank { imagesObj?.get("large").asStringOrEmpty() }
                                     .ifBlank { imagesObj?.get("grid").asStringOrEmpty() },
                                 "https://bgm.tv"
                             )
@@ -579,18 +639,82 @@ class ScraperService(
 
     private fun tryEnrichFromBangumi(entry: GameEntry): GameEntry {
         val search = searchBangumi(entry.originalTitle.ifBlank { entry.title })
-        val top = search.candidates.firstOrNull() ?: return entry
+        val top = search.candidates.firstOrNull()
+            ?: if (entry.originalTitle.isNotBlank() && entry.originalTitle != entry.title) {
+                searchBangumi(entry.title).candidates.firstOrNull()
+            } else {
+                null
+            }
+            ?: return entry
         val bgm = fetchBangumiDetail(top)
-        return entry.copy(
-            coverUrl = entry.coverUrl.ifBlank { bgm.coverUrl },
-            originalTitle = entry.originalTitle.ifBlank { bgm.originalTitle },
-            brand = entry.brand.ifBlank { bgm.brand },
-            releaseDate = entry.releaseDate.ifBlank { bgm.releaseDate },
-            summary = entry.summary.ifBlank { bgm.summary },
-            tags = if (entry.tags.isEmpty()) bgm.tags else entry.tags,
-            characters = if (entry.characters.isEmpty()) bgm.characters else entry.characters,
-            sourceName = if (entry.characters.isEmpty() && bgm.characters.isNotEmpty()) "2DFan + Bangumi" else entry.sourceName
+        return mergeEnrichedEntry(entry, bgm, "Bangumi")
+    }
+
+    private fun tryEnrichFromVndb(entry: GameEntry): GameEntry {
+        val firstQuery = entry.originalTitle.ifBlank { entry.title }
+        val search = searchVndb(firstQuery)
+        val top = search.candidates.firstOrNull()
+            ?: if (entry.originalTitle.isNotBlank() && entry.originalTitle != entry.title) {
+                searchVndb(entry.title).candidates.firstOrNull()
+            } else {
+                null
+            }
+            ?: return entry
+        val vndb = fetchVndbDetail(top)
+        return mergeEnrichedEntry(entry, vndb, "VNDB")
+    }
+
+    private fun mergeEnrichedEntry(base: GameEntry, enriched: GameEntry, enrichSource: String): GameEntry {
+        val mergedCharacters = if (base.characters.isEmpty()) {
+            enriched.characters
+        } else {
+            base.characters.map { existing ->
+                if (existing.avatarUrl.isNotBlank()) {
+                    existing
+                } else {
+                    val match = findMatchingCharacter(existing, enriched.characters)
+                    if (match != null && match.avatarUrl.isNotBlank()) {
+                        existing.copy(
+                            avatarUrl = match.avatarUrl,
+                            originalName = existing.originalName.ifBlank { match.originalName },
+                            description = existing.description.ifBlank { match.description }
+                        )
+                    } else {
+                        existing
+                    }
+                }
+            }
+        }
+
+        val addedCharsOrArt = (base.characters.isEmpty() && enriched.characters.isNotEmpty()) ||
+            (base.coverUrl.isBlank() && enriched.coverUrl.isNotBlank()) ||
+            (mergedCharacters != base.characters)
+        val newSource = if (addedCharsOrArt && !base.sourceName.contains(enrichSource)) {
+            if (base.sourceName == "2DFan") "2DFan + $enrichSource" else base.sourceName
+        } else {
+            base.sourceName
+        }
+
+        return base.copy(
+            coverUrl = base.coverUrl.ifBlank { enriched.coverUrl },
+            originalTitle = base.originalTitle.ifBlank { enriched.originalTitle },
+            brand = base.brand.ifBlank { enriched.brand },
+            releaseDate = base.releaseDate.ifBlank { enriched.releaseDate },
+            summary = base.summary.ifBlank { enriched.summary },
+            tags = if (base.tags.isEmpty()) enriched.tags else base.tags,
+            characters = mergedCharacters,
+            sourceName = newSource
         )
+    }
+
+    private fun findMatchingCharacter(target: CharacterRoute, candidates: List<CharacterRoute>): CharacterRoute? {
+        fun norm(s: String): String = s.lowercase().replace(Regex("[\\s·・*＊\\-_/]+"), "")
+        val targetKeys = listOf(target.name, target.originalName).map(::norm).filter { it.isNotBlank() }
+        if (targetKeys.isEmpty()) return null
+        return candidates.firstOrNull { cand ->
+            val candKeys = listOf(cand.name, cand.originalName).map(::norm).filter { it.isNotBlank() }
+            targetKeys.any { tk -> candKeys.any { ck -> tk == ck || tk.contains(ck) || ck.contains(tk) } }
+        }
     }
 
     // ==================== VNDB Kana API v2 ====================
@@ -715,7 +839,7 @@ class ScraperService(
                         add(JsonPrimitive(vnId))
                     })
                 })
-                put("fields", "id,name,original,description,image.url")
+                put("fields", "id,name,original,description,image.url,vns.id,vns.role")
                 put("results", 16)
             }.toString()
 
@@ -728,20 +852,33 @@ class ScraperService(
             client.newCall(charReq).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).asObjectOrNull()?.get("results").asArrayOrNull()
+                    val parsed = mutableListOf<Pair<Int, CharacterRoute>>()
                     arr?.forEach { item ->
                         val c = item.asObjectOrNull() ?: return@forEach
                         val orig = c["original"].asStringOrEmpty()
                         val eng = c["name"].asStringOrEmpty()
                         val cName = orig.ifBlank { eng }
                         if (cName.isNotBlank()) {
-                            characters.add(
-                                CharacterRoute(
+                            val roleCode = c["vns"].asArrayOrNull()
+                                ?.mapNotNull { it.asObjectOrNull() }
+                                ?.firstOrNull { it["id"].asStringOrEmpty() == vnId }
+                                ?.get("role").asStringOrEmpty()
+                            val (priority, roleLabel) = when (roleCode) {
+                                "primary" -> 0 to "主要角色"
+                                "main" -> 1 to "主人公"
+                                "side" -> 2 to "配角"
+                                "appears" -> 3 to "客串"
+                                else -> 1 to "主要角色"
+                            }
+                            parsed.add(
+                                priority to CharacterRoute(
                                     name = cName,
                                     originalName = if (orig.isNotBlank() && orig != eng) eng else "",
                                     avatarUrl = normalizeImageUrl(
                                         c["image"].asObjectOrNull()?.get("url").asStringOrEmpty(),
                                         "https://vndb.org"
                                     ),
+                                    role = roleLabel,
                                     description = stripVndbBbCodeAndSpoilers(
                                         c["description"].asStringOrEmpty()
                                     ).take(240)
@@ -749,6 +886,7 @@ class ScraperService(
                             )
                         }
                     }
+                    characters.addAll(parsed.sortedBy { it.first }.map { it.second })
                 }
             }
         } catch (ce: CancellationException) {
@@ -770,7 +908,7 @@ class ScraperService(
         )
     }
 
-    private fun extractImageUrl(img: org.jsoup.nodes.Element, baseDomain: String): String {
+    private fun extractImageUrl(img: Element, baseDomain: String): String {
         val rawAttr = img.attr("data-src").trim().ifBlank { img.attr("src").trim() }
         if (rawAttr.startsWith("//")) return "https:$rawAttr"
         val resolved = img.absUrl("data-src").ifBlank { img.absUrl("src") }.ifBlank { rawAttr }

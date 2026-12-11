@@ -23,6 +23,12 @@ class LocalRepository(private val storageDir: File) {
     private val dbFile: File
         get() = File(storageDir, "gallog_database_v1.json")
 
+    private val legacyBrokenCoverUrls = setOf(
+        "https://lain.bgm.tv/pic/cover/l/83/47/104468_52A4h.jpg",
+        "https://lain.bgm.tv/pic/cover/l/9e/51/173517_8M77d.jpg",
+        "https://lain.bgm.tv/pic/cover/l/4c/e2/295957_84R70.jpg"
+    )
+
     @Synchronized
     fun loadState(): BackupPayload {
         if (!dbFile.exists()) {
@@ -37,10 +43,58 @@ class LocalRepository(private val storageDir: File) {
         }
         return try {
             val raw = dbFile.readText(Charsets.UTF_8)
-            json.decodeFromString<BackupPayload>(raw)
+            val decoded = json.decodeFromString<BackupPayload>(raw)
+            val (repaired, changed) = repairLegacySampleArtwork(decoded)
+            if (changed) {
+                saveState(repaired)
+            }
+            repaired
         } catch (_: Exception) {
             BackupPayload(version = 1, exportedAt = todayString(), games = emptyList())
         }
+    }
+
+    /**
+     * Automatically migrates existing installs whose sample games still contain legacy broken 404 cover URLs
+     * or empty character portrait URLs, without touching user-customized progress or notes.
+     */
+    private fun repairLegacySampleArtwork(payload: BackupPayload): Pair<BackupPayload, Boolean> {
+        val sampleByTitle = createSampleGames().associateBy { it.title }
+        var changed = false
+
+        val repairedGames = payload.games.map { game ->
+            val ref = sampleByTitle[game.title]
+            if (ref == null) {
+                game
+            } else {
+                val needsCoverFix = game.coverUrl.isBlank() || game.coverUrl in legacyBrokenCoverUrls
+                val newCover = if (needsCoverFix) {
+                    changed = true
+                    ref.coverUrl
+                } else {
+                    game.coverUrl
+                }
+
+                val refCharAvatars = ref.characters.associate { it.name to it.avatarUrl }
+                val newChars = game.characters.map { ch ->
+                    val refAvatar = refCharAvatars[ch.name]
+                    if (ch.avatarUrl.isBlank() && !refAvatar.isNullOrBlank()) {
+                        changed = true
+                        ch.copy(avatarUrl = refAvatar)
+                    } else {
+                        ch
+                    }
+                }
+
+                if (newCover != game.coverUrl || newChars != game.characters) {
+                    game.copy(coverUrl = newCover, characters = newChars)
+                } else {
+                    game
+                }
+            }
+        }
+
+        return if (changed) payload.copy(games = repairedGames) to true else payload to false
     }
 
     @Synchronized
@@ -120,7 +174,7 @@ class LocalRepository(private val storageDir: File) {
             GameEntry(
                 title = "苍之彼方的四重奏",
                 originalTitle = "蒼の彼方のフォーリズム",
-                coverUrl = "https://lain.bgm.tv/pic/cover/l/83/47/104468_52A4h.jpg",
+                coverUrl = "https://t.vndb.org/cv/55/79855.jpg",
                 brand = "sprite",
                 releaseDate = "2014-11-28",
                 summary = "在人类可以自由翱翔于天空的群岛世界，少年日向晶也与少女们围绕天空竞技「Flying Circus」展开的热血与青春物语。",
@@ -137,6 +191,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "仓科明日香",
                         originalName = "倉科 明日香",
+                        avatarUrl = "https://t.vndb.org/ch/12/28112.jpg",
                         cv = "泽田夏",
                         role = "女主角",
                         description = "转学到久奈浜学院的元气少女，拥有极高的 FC 天赋与永不放弃的热情。",
@@ -147,6 +202,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "鸢泽美咲",
                         originalName = "鳶沢 みさき",
+                        avatarUrl = "https://t.vndb.org/ch/13/28113.jpg",
                         cv = "绀野由梨",
                         role = "女主角",
                         description = "随性自由却天赋异禀的天才少女，最喜欢乌冬面。",
@@ -158,6 +214,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "有坂真白",
                         originalName = "有坂 真白",
+                        avatarUrl = "https://t.vndb.org/ch/14/28114.jpg",
                         cv = "濑良美都",
                         role = "女主角",
                         description = "仰慕美咲的傲娇学妹，家里的乌冬面店是大家的聚集地。",
@@ -169,6 +226,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "市之濑莉佳",
                         originalName = "市ノ瀬 莉佳",
+                        avatarUrl = "https://t.vndb.org/ch/15/28115.jpg",
                         cv = "三代真子",
                         role = "女主角",
                         description = "高藤学园的优等生，住在晶也隔壁的认真少女。",
@@ -181,7 +239,7 @@ class LocalRepository(private val storageDir: File) {
             GameEntry(
                 title = "千恋*万花",
                 originalTitle = "千恋＊万花",
-                coverUrl = "https://lain.bgm.tv/pic/cover/l/9e/51/173517_8M77d.jpg",
+                coverUrl = "https://t.vndb.org/cv/46/80746.jpg",
                 brand = "Yuzusoft (柚子社)",
                 releaseDate = "2016-07-29",
                 summary = "在深山温泉乡「穗织」，主人公有地将臣因拔出神刀「丛雨丸」而被迫迎娶巫女朝武芳乃，由此展开的奇幻恋爱日常。",
@@ -197,6 +255,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "丛雨",
                         originalName = "ムラサメ",
+                        avatarUrl = "https://t.vndb.org/ch/06/95006.jpg",
                         cv = "佐藤美柑",
                         role = "女主角",
                         description = "寄宿在神刀丛雨丸中的刀灵，平时元气活泼，偶尔露出寂寞的一面。",
@@ -208,6 +267,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "朝武芳乃",
                         originalName = "朝武 芳乃",
+                        avatarUrl = "https://t.vndb.org/ch/07/95007.jpg",
                         cv = "遥空",
                         role = "女主角",
                         description = "穗织的巫女姬，性格认真端庄却不擅长应付突发的浪漫展开。",
@@ -217,6 +277,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "常陆茉子",
                         originalName = "常陸 茉子",
+                        avatarUrl = "https://t.vndb.org/ch/02/95002.jpg",
                         cv = "小鸟居夕花",
                         role = "女主角",
                         description = "守护芳乃的忍者少女，身手敏捷但其实很怕鬼。",
@@ -225,6 +286,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "蕾娜·列支敦瑙尔",
                         originalName = "レナ・リヒテナウアー",
+                        avatarUrl = "https://t.vndb.org/ch/04/95004.jpg",
                         cv = "泽泽砂羽",
                         role = "女主角",
                         description = "从异国来穗织游学的开朗留学生。",
@@ -235,7 +297,7 @@ class LocalRepository(private val storageDir: File) {
             GameEntry(
                 title = "Summer Pockets REFLECTION BLUE",
                 originalTitle = "Summer Pockets REFLECTION BLUE",
-                coverUrl = "https://lain.bgm.tv/pic/cover/l/4c/e2/295957_84R70.jpg",
+                coverUrl = "https://t.vndb.org/cv/08/75908.jpg",
                 brand = "Key",
                 releaseDate = "2020-06-26",
                 summary = "在濑户内海的离岛「鸟白岛」，为了整理祖母遗物而来的鹰原羽依里，度过了一个永生难忘的盛夏。",
@@ -252,6 +314,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "鸣濑白羽",
                         originalName = "鳴瀬 しろは",
+                        avatarUrl = "https://t.vndb.org/ch/37/82437.jpg",
                         cv = "小原好美",
                         role = "女主角",
                         description = "忘记了暑假该如何度过的孤高少女。",
@@ -262,6 +325,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "空门苍",
                         originalName = "空門 蒼",
+                        avatarUrl = "https://t.vndb.org/ch/38/82438.jpg",
                         cv = "高森奈津美",
                         role = "女主角",
                         description = "追寻岛上传承的七影蝶的少女。",
@@ -271,6 +335,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "久岛鸥",
                         originalName = "久島 鴎",
+                        avatarUrl = "https://t.vndb.org/ch/36/82436.jpg",
                         cv = "岭内智美",
                         role = "女主角",
                         description = "拉着行李箱寻找海盗船的不可思议少女。",
@@ -280,6 +345,7 @@ class LocalRepository(private val storageDir: File) {
                     CharacterRoute(
                         name = "加藤羽未 / ALKA",
                         originalName = "加藤 うみ",
+                        avatarUrl = "https://t.vndb.org/ch/68/82268.jpg",
                         cv = "田中爱美",
                         role = "核心线",
                         description = "为了守护盛夏记忆而跨越时光的少女。",

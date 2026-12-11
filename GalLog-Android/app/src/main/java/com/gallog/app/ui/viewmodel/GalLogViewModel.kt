@@ -42,6 +42,7 @@ data class GalLogUiState(
     val sortOption: SortOption = SortOption.UPDATED_DESC,
     val isSearchingOnline: Boolean = false,
     val isFetchingDetail: Boolean = false,
+    val isEnrichingArtwork: Boolean = false,
     val onlineCandidates: List<SearchCandidate> = emptyList(),
     val onlineStatusMessage: String = "",
     val toastMessage: String? = null
@@ -331,10 +332,18 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun addCustomCharacter(gameId: String, name: String, cv: String, role: String, desc: String) {
+    fun addCustomCharacter(
+        gameId: String,
+        name: String,
+        cv: String,
+        role: String,
+        desc: String,
+        avatarUrl: String = ""
+    ) {
         if (name.isBlank()) return
         val newChar = CharacterRoute(
             name = name.trim(),
+            avatarUrl = avatarUrl.trim(),
             cv = cv.trim(),
             role = role.trim().ifBlank { "女主角" },
             description = desc.trim()
@@ -349,6 +358,53 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 games = newGames,
                 toastMessage = "已添加角色「${newChar.name}」"
             )
+        }
+    }
+
+    fun updateCharacterAvatar(gameId: String, characterId: String, avatarUrl: String) {
+        _uiState.update { state ->
+            val game = state.games.find { it.id == gameId } ?: return@update state
+            val updatedChars = game.characters.map { ch ->
+                if (ch.id == characterId) ch.copy(avatarUrl = avatarUrl.trim()) else ch
+            }
+            val stamped = game.copy(characters = updatedChars, updatedAt = System.currentTimeMillis())
+            val newGames = state.games.map { if (it.id == gameId) stamped else it }
+            persist(newGames, state.settings)
+            state.copy(games = newGames)
+        }
+    }
+
+    fun enrichGameArtwork(gameId: String) {
+        val target = getGameById(gameId) ?: return
+        if (_uiState.value.isEnrichingArtwork) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isEnrichingArtwork = true) }
+            try {
+                val enriched = scraper.enrichGameArtwork(target)
+                val changed = enriched.coverUrl != target.coverUrl ||
+                    enriched.characters != target.characters ||
+                    enriched.brand != target.brand ||
+                    enriched.summary != target.summary
+                if (changed) {
+                    val stamped = enriched.copy(updatedAt = System.currentTimeMillis())
+                    _uiState.update { state ->
+                        val newGames = state.games.map { if (it.id == gameId) stamped else it }
+                        persist(newGames, state.settings)
+                        state.copy(
+                            games = newGames,
+                            toastMessage = "已补全封面与角色立绘（共 ${stamped.characters.count { it.avatarUrl.isNotBlank() }} 张立绘）"
+                        )
+                    }
+                } else {
+                    showToast("未找到可补全的新封面或立绘，可在编辑中手动选择相册图片")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                showToast("自动补全失败：${e.message?.take(36) ?: "请检查网络"}")
+            } finally {
+                _uiState.update { it.copy(isEnrichingArtwork = false) }
+            }
         }
     }
 
