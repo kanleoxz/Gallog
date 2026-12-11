@@ -41,6 +41,7 @@ class ScraperService(
     private val client: OkHttpClient = defaultClient(),
     private val bangumiApiBase: String = "https://api.bgm.tv",
     private val vndbApiBase: String = "https://api.vndb.org",
+    private val moegirlApiBases: List<String> = listOf("https://moegirl.uk", "https://moegirl.icu"),
     private val baikeApiBase: String = "https://baike.baidu.com",
     private val youdaoTranslateUrl: String = "https://m.youdao.com/translate",
     private val myMemoryApiBase: String = "https://api.mymemory.translated.net"
@@ -1210,23 +1211,31 @@ class ScraperService(
     /**
      * Localizes English game summary and character descriptions into Simplified Chinese.
      * Strategy (all directly reachable in Mainland China without VPN):
-     * 1. Baidu Baike OpenAPI for native Chinese game summaries, character bios, and missing CVs.
-     * 2. Youdao Mobile Translate -> MyMemory Translate fallback for English-only entries.
+     * 1. Moegirlpedia (萌娘百科 MediaWiki API via moegirl.uk / moegirl.icu) FIRST for native ACG Chinese summaries, character bios, and CVs.
+     * 2. Baidu Baike OpenAPI as secondary Chinese encyclopedia fallback.
+     * 3. Youdao Mobile Translate -> MyMemory Translate fallback for English-only entries.
      */
     private suspend fun localizeEntryDescriptionsToChinese(entry: GameEntry): GameEntry = coroutineScope {
         val summaryDeferred = async(Dispatchers.IO) {
             if (entry.summary.isBlank() || !isMostlyChinese(entry.summary)) {
-                val baikeSummary = withTimeoutOrNull(4_000L) {
-                    fetchBaikeGameSummary(entry.title, entry.brand)
+                val moegirlSummary = withTimeoutOrNull(4_500L) {
+                    fetchMoegirlGameSummary(entry.title, entry.brand)
                 }
-                if (!baikeSummary.isNullOrBlank()) {
-                    baikeSummary
-                } else if (entry.summary.isNotBlank()) {
-                    withTimeoutOrNull(4_000L) {
-                        translateEnglishToChinese(entry.summary.take(450))
-                    }?.takeIf { isMostlyChinese(it) } ?: entry.summary
+                if (!moegirlSummary.isNullOrBlank()) {
+                    moegirlSummary
                 } else {
-                    entry.summary
+                    val baikeSummary = withTimeoutOrNull(4_000L) {
+                        fetchBaikeGameSummary(entry.title, entry.brand)
+                    }
+                    if (!baikeSummary.isNullOrBlank()) {
+                        baikeSummary
+                    } else if (entry.summary.isNotBlank()) {
+                        withTimeoutOrNull(4_000L) {
+                            translateEnglishToChinese(entry.summary.take(450))
+                        }?.takeIf { isMostlyChinese(it) } ?: entry.summary
+                    } else {
+                        entry.summary
+                    }
                 }
             } else {
                 entry.summary
@@ -1247,24 +1256,41 @@ class ScraperService(
                     semaphore.withPermit {
                         var newDesc = ch.description
                         var newCv = ch.cv
+                        val hasChineseCharName = ch.name.count { it.code in 0x4E00..0x9FFF } >= 2
 
-                        val baikeInfo = if (ch.name.count { it.code in 0x4E00..0x9FFF } >= 2) {
-                            withTimeoutOrNull(3_500L) {
+                        // 1. Primary Chinese ACG source: Moegirlpedia (萌娘百科)
+                        if (hasChineseCharName) {
+                            val moegirlInfo = withTimeoutOrNull(4_000L) {
+                                fetchMoegirlCharacterInfo(ch.name, entry.title, entry.brand)
+                            }
+                            if (moegirlInfo != null) {
+                                if (needsBio && moegirlInfo.first.isNotBlank()) {
+                                    newDesc = moegirlInfo.first
+                                }
+                                if (newCv.isBlank() && moegirlInfo.second.isNotBlank()) {
+                                    newCv = moegirlInfo.second
+                                }
+                            }
+                        }
+
+                        // 2. Secondary Chinese source: Baidu Baike (only if Moegirlpedia missed bio or CV)
+                        val stillNeedsBio = newDesc.isBlank() || !isMostlyChinese(newDesc)
+                        val stillNeedsCv = newCv.isBlank() && ch.effectiveCategory != CharacterCategory.NON_ROUTE
+                        if (hasChineseCharName && (stillNeedsBio || stillNeedsCv)) {
+                            val baikeInfo = withTimeoutOrNull(3_500L) {
                                 fetchBaikeCharacterInfo(ch.name, entry.title, entry.brand)
                             }
-                        } else {
-                            null
-                        }
-
-                        if (baikeInfo != null) {
-                            if (needsBio && baikeInfo.first.isNotBlank()) {
-                                newDesc = baikeInfo.first
-                            }
-                            if (newCv.isBlank() && baikeInfo.second.isNotBlank()) {
-                                newCv = baikeInfo.second
+                            if (baikeInfo != null) {
+                                if (stillNeedsBio && baikeInfo.first.isNotBlank()) {
+                                    newDesc = baikeInfo.first
+                                }
+                                if (newCv.isBlank() && baikeInfo.second.isNotBlank()) {
+                                    newCv = baikeInfo.second
+                                }
                             }
                         }
 
+                        // 3. Fallback translation for remaining English bios
                         if ((newDesc.isBlank() || !isMostlyChinese(newDesc)) && ch.description.isNotBlank()) {
                             val translated = withTimeoutOrNull(3_500L) {
                                 translateEnglishToChinese(ch.description.take(280))
@@ -1284,6 +1310,154 @@ class ScraperService(
             summary = summaryDeferred.await(),
             characters = localizedChars
         )
+    }
+
+    private fun queryMoegirlPage(title: String, exChars: Int = 380): Triple<String, String, String>? {
+        val clean = title.trim()
+        if (clean.isEmpty()) return null
+        val encoded = URLEncoder.encode(clean, "UTF-8")
+
+        for (base in moegirlApiBases) {
+            val url = "${base.trimEnd('/')}/api.php?action=query&prop=extracts|revisions" +
+                "&explaintext=1&exchars=$exChars&rvprop=content&rvslots=main&rvsection=0" +
+                "&redirects=1&variant=zh-cn&format=json&formatversion=2&titles=$encoded"
+            val result = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", apiUserAgent)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val root = json.parseToJsonElement(resp.body?.string().orEmpty()).asObjectOrNull() ?: return@use null
+                    val pages = root["query"].asObjectOrNull()?.get("pages").asArrayOrNull() ?: return@use null
+                    val page = pages.firstOrNull().asObjectOrNull() ?: return@use null
+                    if ((page["missing"] as? JsonPrimitive)?.booleanOrNull == true) return@use Triple("", "", "")
+                    val resolvedTitle = page["title"].asStringOrEmpty()
+                    val rawExtract = page["extract"].asStringOrEmpty()
+                    if (rawExtract.isBlank()) return@use Triple("", "", "")
+                    val wikitext = page["revisions"].asArrayOrNull()
+                        ?.firstOrNull().asObjectOrNull()
+                        ?.get("slots").asObjectOrNull()
+                        ?.get("main").asObjectOrNull()
+                        ?.get("content").asStringOrEmpty()
+                    Triple(resolvedTitle, rawExtract, wikitext)
+                }
+            }.getOrNull()
+
+            if (result != null) {
+                // Empty triple means endpoint responded cleanly with page-missing; no need to hit backup mirror
+                if (result.second.isBlank()) return null
+                return result
+            }
+        }
+        return null
+    }
+
+    private fun isMoegirlDisambiguation(rawExtract: String): Boolean {
+        return rawExtract.contains("可以是指") ||
+            rawExtract.contains("消歧义") ||
+            rawExtract.contains("可能是指以下")
+    }
+
+    private fun cleanMoegirlExtract(rawExtract: String, maxLen: Int): String {
+        if (rawExtract.isBlank()) return ""
+        val stopHeaders = listOf(
+            "== STAFF ==", "== CAST ==", "== 登场角色 ==", "== 登场人物 ==",
+            "== 相关音乐 ==", "== 发行 ==", "== 注释 ==", "== 外部链接 ==",
+            "== 衍生作品 ==", "== 获奖 ==", "== 画廊 ==", "== 参见 =="
+        )
+        var cut = rawExtract
+        for (marker in stopHeaders) {
+            val idx = cut.indexOf(marker, ignoreCase = true)
+            if (idx > 20) {
+                cut = cut.substring(0, idx)
+            }
+        }
+        val cleaned = cut
+            .replace(Regex("={2,}\\s*(?:简介|剧情简介|故事简介|人物简介|角色简介|设定|背景)\\s*={2,}"), "\n")
+            .replace(Regex("={2,}[^=]+={2,}"), " ")
+            .replace(Regex("[ \\t\\u3000]+"), " ")
+            .replace(Regex("\\n{2,}"), "\n")
+            .trim()
+        return cleaned.take(maxLen)
+    }
+
+    private fun extractMoegirlCv(wikitext: String): String {
+        if (wikitext.isBlank()) return ""
+        val match = Regex("(?:声优|配音|CV)\\s*=\\s*([^\\r\\n]+)").find(wikitext) ?: return ""
+        var raw = match.groupValues[1].trim()
+        // Cut if another infobox parameter starts on the same line (e.g. "|身高=...")
+        raw = raw.replace(Regex("\\|\\s*[\\u4E00-\\u9FFFa-zA-Z0-9_]+\\s*=.*$"), "")
+        // Strip references, HTML comments, line breaks
+        raw = raw
+            .replace(Regex("<!--.*?-->"), "")
+            .replace(Regex("<ref[^>]*>.*?</ref>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("<ref[^>]*/?>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), " / ")
+            .replace(Regex("<[^>]+>"), "")
+        // Unwrap common Moegirlpedia templates like {{Cate|Name}}, {{黑幕|Text}}, {{lj|Text}}, {{ruby|Text|Kana}}
+        repeat(3) {
+            raw = raw.replace(Regex("\\{\\{(?:Cate|cate|黑幕|lj|lang\\|ja|del)\\|([^}|]+)(?:\\|[^}]*)?}}"), "$1")
+            raw = raw.replace(Regex("\\{\\{ruby\\|([^}|]+)\\|[^}]*}}"), "$1")
+            raw = raw.replace(Regex("\\{\\{coloredlink\\|[^|]+\\|[^|]+\\|([^}]+)}}", RegexOption.IGNORE_CASE), "$1")
+            raw = raw.replace(Regex("\\{\\{[^}]*}}"), "")
+        }
+        // Unwrap [[Target|Display]] and [[Name]]
+        raw = raw
+            .replace(Regex("\\[\\[[^\\]|]+\\|([^\\]]+)]]"), "$1")
+            .replace(Regex("\\[\\[([^\\]]+)]]"), "$1")
+            .replace(Regex("\\s*/\\s*"), " / ")
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', '/', '、', '|', '，', ',')
+        return raw.take(40)
+    }
+
+    private fun fetchMoegirlGameSummary(gameTitle: String, brand: String): String? {
+        val candidates = listOf(
+            gameTitle.trim(),
+            gameTitle.replace(Regex("[*＊·・\\s]+"), "").trim()
+        ).filter { it.length >= 2 }.distinct()
+
+        for (key in candidates) {
+            val (_, rawExtract, _) = queryMoegirlPage(key, 460) ?: continue
+            if (isMoegirlDisambiguation(rawExtract)) continue
+            val relevant = listOf("游戏", "视觉小说", "美少女", "恋爱", "冒险", "Galgame", "galgame", "社", "动画", "轻小说", "制作", "发售")
+                .any { rawExtract.contains(it) } || (brand.length >= 2 && rawExtract.contains(brand, ignoreCase = true))
+            val cleaned = cleanMoegirlExtract(rawExtract, 420)
+            if (relevant && isMostlyChinese(cleaned)) {
+                return cleaned
+            }
+        }
+        return null
+    }
+
+    private fun fetchMoegirlCharacterInfo(charName: String, gameTitle: String, brand: String): Pair<String, String>? {
+        val cleanTitle = gameTitle.replace(Regex("[*＊·・\\s《》]+"), "").trim()
+        val gameStem = cleanTitle.take(4)
+        val normGameTitle = normalizeCharKey(gameTitle)
+        val candidates = buildList {
+            add(charName.trim())
+            if (cleanTitle.length >= 2) {
+                add("${charName.trim()}($cleanTitle)")
+            }
+        }.distinct()
+
+        for (key in candidates) {
+            val (resolvedTitle, rawExtract, wikitext) = queryMoegirlPage(key, 380) ?: continue
+            if (isMoegirlDisambiguation(rawExtract)) continue
+            // Reject pages that redirected from a minor character back to the game's main article
+            if (normGameTitle.isNotBlank() && normalizeCharKey(resolvedTitle) == normGameTitle) continue
+            val matchesGame = gameStem.length >= 2 && rawExtract.contains(gameStem)
+            val matchesBrand = brand.length >= 2 && rawExtract.contains(brand, ignoreCase = true)
+            val matchesAcgChar = listOf("女主角", "主人公", "登场角色", "登场人物", "游戏", "视觉小说", "美少女", "声优", "配音", "中的角色")
+                .any { rawExtract.contains(it) }
+            if (!matchesGame && !matchesBrand && !matchesAcgChar) continue
+            val cleaned = cleanMoegirlExtract(rawExtract, 260)
+            if (!isMostlyChinese(cleaned)) continue
+            val cv = extractMoegirlCv(wikitext)
+            return cleaned to cv
+        }
+        return null
     }
 
     private fun queryBaikeLemma(keyword: String, length: Int = 360): JsonObject? {

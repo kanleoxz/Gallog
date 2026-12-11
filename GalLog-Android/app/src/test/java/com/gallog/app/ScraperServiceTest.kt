@@ -34,6 +34,7 @@ class ScraperServiceTest {
             client = OkHttpClient(),
             bangumiApiBase = baseUrl,
             vndbApiBase = baseUrl,
+            moegirlApiBases = listOf(baseUrl),
             baikeApiBase = baseUrl,
             youdaoTranslateUrl = "$baseUrl/translate",
             myMemoryApiBase = baseUrl
@@ -667,5 +668,119 @@ class ScraperServiceTest {
         assertEquals("乾沙希", detail.characters[2].name)
         assertEquals(CharacterCategory.NON_ROUTE, detail.characters[2].effectiveCategory)
         assertEquals("冷静且善于计算的空中竞技王牌选手。", detail.characters[2].description)
+    }
+
+    @Test
+    fun moegirlpedia_takesPriorityOverBaikeUnwrapsWikiCvAndFallsBackWhenMissing() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/kana/vn" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "results": [
+                            {
+                              "id": "v19073",
+                              "title": "Senren * Banka",
+                              "alttitle": "千恋＊万花",
+                              "titles": [
+                                {"lang": "zh-Hans", "title": "千恋万花", "official": true, "main": false},
+                                {"lang": "ja", "title": "千恋＊万花", "official": true, "main": true}
+                              ],
+                              "description": "English VNDB summary.",
+                              "developers": [{"name": "Yuzusoft"}],
+                              "tags": [{"name": "Romance", "rating": 2.9, "spoiler": 0, "category": "cont"}]
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+
+                    path == "/kana/character" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "more": false,
+                          "results": [
+                            {"id": "c1", "name": "Tomotake Yoshino", "original": "朝武 芳乃", "description": "English bio for Yoshino.", "vns": [{"id": "v19073", "role": "primary"}]},
+                            {"id": "c2", "name": "Hitachi Mako", "original": "常陸 茉子", "description": "English bio for Mako.", "vns": [{"id": "v19073", "role": "primary"}]}
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+
+                    path.startsWith("/api.php") -> {
+                        when {
+                            path.contains("%E5%8D%83%E6%81%8B%E4%B8%87%E8%8A%B1") -> MockResponse().setResponseCode(200).setBody(
+                                """
+                                {
+                                  "query": {
+                                    "pages": [{
+                                      "title": "千恋万花",
+                                      "extract": "《千恋＊万花》是柚子社制作的美少女游戏。\n== 简介 ==\n主人公在穗织折断神刀丛雨丸后展开的和风恋爱物语。\n== STAFF ==\n原画：梦璃凛"
+                                    }]
+                                  }
+                                }
+                                """.trimIndent()
+                            )
+                            path.contains("%E6%9C%9D%E6%AD%A6%E8%8A%B3%E4%B9%83") -> MockResponse().setResponseCode(200).setBody(
+                                """
+                                {
+                                  "query": {
+                                    "pages": [{
+                                      "title": "朝武芳乃",
+                                      "extract": "朝武芳乃是《千恋＊万花》的女主角之一。\n== 简介 ==\n穗织建实神社的巫女姬，非常喜欢甜食。",
+                                      "revisions": [{"slots": {"main": {"content": "|姓名=朝武芳乃\n|声优={{Cate|遥空}}<ref>PC版</ref>\n|身高=158cm"}}}]
+                                    }]
+                                  }
+                                }
+                                """.trimIndent()
+                            )
+                            else -> MockResponse().setResponseCode(200).setBody(
+                                """{"query":{"pages":[{"title":"常陆茉子","missing":true}]}}"""
+                            )
+                        }
+                    }
+
+                    path.startsWith("/api/openapi/BaikeLemmaCardApi") -> {
+                        when {
+                            path.contains("%E5%8D%83%E6%81%8B%E4%B8%87%E8%8A%B1") -> MockResponse().setResponseCode(200).setBody(
+                                """{"desc":"美少女游戏","abstract":"百度百科的千恋万花简介不应覆盖萌娘百科。"}"""
+                            )
+                            path.contains("%E6%9C%9D%E6%AD%A6%E8%8A%B3%E4%B9%83") -> MockResponse().setResponseCode(200).setBody(
+                                """{"desc":"《千恋万花》女主角","abstract":"百度百科的朝武芳乃简介不应覆盖萌娘百科。"}"""
+                            )
+                            path.contains("%E5%B8%B8%E9%99%86%E8%8C%89%E5%AD%90") -> MockResponse().setResponseCode(200).setBody(
+                                """{"desc":"《千恋万花》女主角","abstract":"常陆茉子是守护芳乃的忍者少女，由百度百科作为备选源补全。","card":[{"name":"配音","value":["小鸟居夕花"]}]}"""
+                            )
+                            else -> MockResponse().setResponseCode(200).setBody("""{"errno":2}""")
+                        }
+                    }
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val detail = service.fetchFullGameDetails(
+            SearchCandidate(externalId = "v19073", title = "千恋万花", source = "VNDB"),
+            AppSettings()
+        )
+
+        // Moegirlpedia summary wins over Baike and strips == STAFF ==
+        assertTrue(detail.summary.contains("穗织折断神刀丛雨丸"))
+        assertTrue(!detail.summary.contains("STAFF"))
+        assertTrue(!detail.summary.contains("百度百科"))
+
+        // Yoshino comes from Moegirlpedia with cleaned {{Cate|遥空}}<ref> -> 遥空
+        val yoshino = detail.characters.first { it.name == "朝武芳乃" }
+        assertTrue(yoshino.description.contains("穗织建实神社的巫女姬"))
+        assertTrue(!yoshino.description.contains("百度百科"))
+        assertEquals("遥空", yoshino.cv)
+
+        // Mako is missing on Moegirlpedia -> cleanly falls back to Baidu Baike
+        val mako = detail.characters.first { it.name == "常陆茉子" }
+        assertTrue(mako.description.contains("忍者少女"))
+        assertEquals("小鸟居夕花", mako.cv)
     }
 }
