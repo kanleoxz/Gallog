@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gallog.app.data.AppSettings
 import com.gallog.app.data.BackupPayload
+import com.gallog.app.data.BrandProfile
 import com.gallog.app.data.CharacterCategory
 import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.DataSourceMode
@@ -37,8 +38,12 @@ data class GalLogUiState(
     val isLoading: Boolean = true,
     val games: List<GameEntry> = emptyList(),
     val settings: AppSettings = AppSettings(),
+    val brandProfiles: Map<String, BrandProfile> = emptyMap(),
+    val loadingBrands: Set<String> = emptySet(),
     val selectedStatusFilter: GameStatus? = null,
+    val selectedBrandFilter: String? = null,
     val selectedTagFilter: String? = null,
+    val groupByBrand: Boolean = false,
     val searchQuery: String = "",
     val sortOption: SortOption = SortOption.UPDATED_DESC,
     val isSearchingOnline: Boolean = false,
@@ -49,7 +54,20 @@ data class GalLogUiState(
     val toastMessage: String? = null
 ) {
     val hasActiveFilters: Boolean
-        get() = selectedStatusFilter != null || selectedTagFilter != null || searchQuery.isNotBlank()
+        get() = selectedStatusFilter != null ||
+            selectedBrandFilter != null ||
+            selectedTagFilter != null ||
+            searchQuery.isNotBlank()
+
+    val allBrands: List<Pair<String, Int>>
+        get() = games
+            .map { it.brand.trim() }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .map { it.key to it.value }
 
     val allTags: List<String>
         get() = games.flatMap { it.tags }.groupingBy { it }.eachCount()
@@ -59,6 +77,7 @@ data class GalLogUiState(
         get() {
             val base = games.filter { g ->
                 val statusOk = selectedStatusFilter == null || g.status == selectedStatusFilter
+                val brandOk = selectedBrandFilter == null || g.brand.trim() == selectedBrandFilter
                 val tagOk = selectedTagFilter == null || g.tags.contains(selectedTagFilter)
                 val q = searchQuery.trim()
                 val queryOk = q.isEmpty() ||
@@ -67,7 +86,7 @@ data class GalLogUiState(
                     g.brand.contains(q, ignoreCase = true) ||
                     g.tags.any { it.contains(q, ignoreCase = true) } ||
                     g.characters.any { it.name.contains(q, ignoreCase = true) }
-                statusOk && tagOk && queryOk
+                statusOk && brandOk && tagOk && queryOk
             }
             return when (sortOption) {
                 SortOption.UPDATED_DESC -> base.sortedByDescending { it.updatedAt }
@@ -96,7 +115,8 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isLoading = false,
                     games = loaded.games,
-                    settings = loaded.settings
+                    settings = loaded.settings,
+                    brandProfiles = loaded.brandProfiles
                 )
             }
         }
@@ -108,13 +128,18 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun persist(games: List<GameEntry>, settings: AppSettings) {
+    private fun persist(
+        games: List<GameEntry>,
+        settings: AppSettings,
+        brandProfiles: Map<String, BrandProfile> = _uiState.value.brandProfiles
+    ) {
         persistChannel.trySend(
             BackupPayload(
                 version = 1,
                 exportedAt = repository.todayString(),
                 settings = settings,
-                games = games
+                games = games,
+                brandProfiles = brandProfiles
             )
         )
     }
@@ -122,6 +147,11 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
     private fun sanitizeTagFilter(games: List<GameEntry>, currentTag: String?): String? {
         if (currentTag == null) return null
         return if (games.any { currentTag in it.tags }) currentTag else null
+    }
+
+    private fun sanitizeBrandFilter(games: List<GameEntry>, currentBrand: String?): String? {
+        if (currentBrand == null) return null
+        return if (games.any { it.brand.trim() == currentBrand }) currentBrand else null
     }
 
     fun consumeToast() {
@@ -142,6 +172,57 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setBrandFilter(brand: String?) {
+        val nextBrand = if (brand == null || _uiState.value.selectedBrandFilter == brand) null else brand
+        _uiState.update { it.copy(selectedBrandFilter = nextBrand) }
+        if (nextBrand != null) {
+            ensureBrandProfile(nextBrand)
+        }
+    }
+
+    fun toggleGroupByBrand() {
+        val next = !_uiState.value.groupByBrand
+        _uiState.update { it.copy(groupByBrand = next) }
+        if (next) {
+            _uiState.value.allBrands.take(6).forEach { (brand, _) ->
+                ensureBrandProfile(brand)
+            }
+        }
+    }
+
+    fun ensureBrandProfile(brand: String, forceRefresh: Boolean = false) {
+        val clean = brand.trim()
+        if (clean.isEmpty() || clean == GameDomainLogic.UNASSIGNED_BRAND_LABEL) return
+        val current = _uiState.value
+        if (clean in current.loadingBrands) return
+        if (!forceRefresh && current.brandProfiles[clean]?.summary?.isNotBlank() == true) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingBrands = it.loadingBrands + clean) }
+            try {
+                val profile = scraper.fetchBrandProfile(clean)
+                if (profile != null) {
+                    _uiState.update { state ->
+                        val updatedProfiles = state.brandProfiles + (clean to profile)
+                        persist(state.games, state.settings, updatedProfiles)
+                        state.copy(
+                            brandProfiles = updatedProfiles,
+                            toastMessage = if (forceRefresh) "已从${profile.source}刷新「$clean」简介" else state.toastMessage
+                        )
+                    }
+                } else if (forceRefresh) {
+                    showToast("暂未找到「$clean」的会社简介")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                if (forceRefresh) showToast("刷新会社简介失败，请稍后重试")
+            } finally {
+                _uiState.update { it.copy(loadingBrands = it.loadingBrands - clean) }
+            }
+        }
+    }
+
     fun setSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
     }
@@ -154,6 +235,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 selectedStatusFilter = null,
+                selectedBrandFilter = null,
                 selectedTagFilter = null,
                 searchQuery = ""
             )
@@ -259,6 +341,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             persist(newGames, state.settings)
             state.copy(
                 games = newGames,
+                selectedBrandFilter = sanitizeBrandFilter(newGames, state.selectedBrandFilter),
                 selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter)
             )
         }
@@ -311,6 +394,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             persist(newGames, state.settings)
             state.copy(
                 games = newGames,
+                selectedBrandFilter = sanitizeBrandFilter(newGames, state.selectedBrandFilter),
                 selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter),
                 toastMessage = "已删除 $removedCount 部作品"
             )
@@ -339,6 +423,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             persist(newGames, state.settings)
             state.copy(
                 games = newGames,
+                selectedBrandFilter = sanitizeBrandFilter(newGames, state.selectedBrandFilter),
                 selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter),
                 toastMessage = "已删除该游戏记录"
             )
@@ -540,7 +625,8 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 version = 1,
                 exportedAt = repository.timestampString(),
                 settings = state.settings,
-                games = state.games
+                games = state.games,
+                brandProfiles = state.brandProfiles
             )
         )
     }
@@ -555,10 +641,13 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { state ->
                 val finalGames = GameDomainLogic.mergeBackupGames(state.games, payload.games, merge)
                 val finalSettings = if (merge) state.settings else payload.settings
-                persist(finalGames, finalSettings)
+                val finalProfiles = if (merge) state.brandProfiles + payload.brandProfiles else payload.brandProfiles
+                persist(finalGames, finalSettings, finalProfiles)
                 state.copy(
                     games = finalGames,
                     settings = finalSettings,
+                    brandProfiles = finalProfiles,
+                    selectedBrandFilter = sanitizeBrandFilter(finalGames, state.selectedBrandFilter),
                     selectedTagFilter = sanitizeTagFilter(finalGames, state.selectedTagFilter),
                     toastMessage = if (merge)
                         "合并恢复成功，当前共 ${finalGames.size} 部作品"
@@ -590,6 +679,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             persist(emptyList(), state.settings)
             state.copy(
                 games = emptyList(),
+                selectedBrandFilter = null,
                 selectedTagFilter = null,
                 toastMessage = "已清空游戏库"
             )

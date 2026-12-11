@@ -1,5 +1,6 @@
 package com.gallog.app
 
+import com.gallog.app.data.CalendarEventType
 import com.gallog.app.data.CharacterCategory
 import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.GameDomainLogic
@@ -217,5 +218,47 @@ class GameDomainLogicTest {
         )
         assertEquals(GameStatus.PLAYING, afterPromote.status)
         assertEquals(listOf("r1", "r2", "s1", "p1", "s2"), afterPromote.characters.map { it.id })
+    }
+
+    @Test
+    fun buildCalendarEventsAndGroupGamesByBrand_ordersChronologicallyAndByStudioCount() {
+        val g1 = GameEntry(
+            id = "g1",
+            title = "作品A",
+            brand = "Key",
+            status = GameStatus.ALL_CLEAR,
+            startDate = "2026-10-01",
+            finishDate = "2026-10-20",
+            characters = listOf(
+                CharacterRoute(id = "c1", name = "女主1", status = RouteStatus.CLEARED, clearedDate = "2026-10-20"),
+                CharacterRoute(id = "c2", name = "未通", status = RouteStatus.NOT_STARTED, clearedDate = "")
+            )
+        )
+        val g2 = GameEntry(
+            id = "g2",
+            title = "作品B",
+            brand = "Key",
+            status = GameStatus.PLAYING,
+            startDate = "2026-11-05",
+            finishDate = "invalid-date"
+        )
+        val g3 = GameEntry(id = "g3", title = "独立作品", brand = "")
+        val g4 = GameEntry(id = "g4", title = "作品C", brand = "sprite")
+
+        val events = GameDomainLogic.buildCalendarEvents(listOf(g1, g2, g3))
+        assertEquals(4, events.size)
+        // Sorted newest date first; on 2026-10-20 GAME_CLEARED comes before ROUTE_CLEARED
+        assertEquals("2026-11-05", events[0].date)
+        assertEquals(CalendarEventType.GAME_STARTED, events[0].type)
+        assertEquals("2026-10-20", events[1].date)
+        assertEquals(CalendarEventType.GAME_CLEARED, events[1].type)
+        assertEquals("2026-10-20", events[2].date)
+        assertEquals(CalendarEventType.ROUTE_CLEARED, events[2].type)
+        assertEquals("女主1", events[2].detail)
+        assertEquals("2026-10-01", events[3].date)
+
+        val groups = GameDomainLogic.groupGamesByBrand(listOf(g3, g4, g1, g2))
+        assertEquals(listOf("Key", "sprite", GameDomainLogic.UNASSIGNED_BRAND_LABEL), groups.map { it.first })
+        assertEquals(2, groups.first().second.size)
     }
 }

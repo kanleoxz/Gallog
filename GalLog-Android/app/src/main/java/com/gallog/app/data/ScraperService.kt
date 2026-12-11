@@ -41,6 +41,7 @@ class ScraperService(
     private val client: OkHttpClient = defaultClient(),
     private val bangumiApiBase: String = "https://api.bgm.tv",
     private val vndbApiBase: String = "https://api.vndb.org",
+    private val wikipediaApiBase: String = "https://zh.wikipedia.org",
     private val moegirlApiBases: List<String> = listOf("https://moegirl.uk", "https://moegirl.icu"),
     private val baikeApiBase: String = "https://baike.baidu.com",
     private val youdaoTranslateUrl: String = "https://m.youdao.com/translate",
@@ -1579,6 +1580,248 @@ class ScraperService(
                 translated.takeIf { it.isNotBlank() && !it.startsWith("MYMEMORY WARNING", ignoreCase = true) }
             }
         }.getOrNull()
+    }
+
+    /**
+     * Fetches a production company / brand profile following strict source priority:
+     * 1. Chinese Wikipedia (维基百科)
+     * 2. Moegirlpedia (萌娘百科)
+     * 3. Other sources: Baidu Baike (百度百科) -> VNDB Producer API (+ Chinese translation)
+     */
+    suspend fun fetchBrandProfile(brandName: String): BrandProfile? = withContext(Dispatchers.IO) {
+        val clean = brandName.trim()
+        if (clean.isEmpty() || clean == GameDomainLogic.UNASSIGNED_BRAND_LABEL) return@withContext null
+
+        val candidates = extractBrandQueryCandidates(clean)
+
+        // 1. Wikipedia FIRST (fast timeout so direct China networks fall through cleanly)
+        val wikiSummary = withTimeoutOrNull(5_000L) {
+            fetchWikipediaBrandBio(candidates, clean)
+        }
+        if (!wikiSummary.isNullOrBlank()) {
+            return@withContext BrandProfile(
+                brand = clean,
+                summary = wikiSummary,
+                source = "维基百科",
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+
+        // 2. Moegirlpedia SECOND
+        val moegirlSummary = withTimeoutOrNull(5_000L) {
+            fetchMoegirlBrandBio(candidates, clean)
+        }
+        if (!moegirlSummary.isNullOrBlank()) {
+            return@withContext BrandProfile(
+                brand = clean,
+                summary = moegirlSummary,
+                source = "萌娘百科",
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+
+        // 3a. Other source: Baidu Baike
+        val baikeSummary = withTimeoutOrNull(4_500L) {
+            fetchBaikeBrandBio(candidates, clean)
+        }
+        if (!baikeSummary.isNullOrBlank()) {
+            return@withContext BrandProfile(
+                brand = clean,
+                summary = baikeSummary,
+                source = "百度百科",
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+
+        // 3b. Other source: VNDB Producer API (+ auto Chinese translation)
+        val vndbSummary = withTimeoutOrNull(6_000L) {
+            fetchVndbProducerBio(candidates)
+        }
+        if (!vndbSummary.isNullOrBlank()) {
+            return@withContext BrandProfile(
+                brand = clean,
+                summary = vndbSummary,
+                source = "VNDB",
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+
+        null
+    }
+
+    internal fun extractBrandQueryCandidates(rawBrand: String): List<String> {
+        val trimmed = rawBrand.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val list = mutableListOf<String>()
+
+        // Prefer Chinese alias inside parentheses first, e.g. "Yuzusoft (柚子社)" -> "柚子社"
+        val parenMatches = Regex("[（(]([^）)]+)[）)]").findAll(trimmed)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotBlank() }
+            .toList()
+        val outside = trimmed.replace(Regex("[（(][^）)]+[）)]"), "").trim()
+
+        parenMatches.filter { it.any { ch -> ch.code in 0x4E00..0x9FFF } }.forEach { list.add(it) }
+        if (outside.isNotBlank()) list.add(outside)
+        parenMatches.forEach { list.add(it) }
+        list.add(trimmed)
+
+        // Add common "X社" alias for short brand names like "Key" -> "Key社"
+        if (outside.length in 2..10 && !outside.endsWith("社") && outside.all { it.isLetterOrDigit() || it == '-' || it == ' ' }) {
+            list.add("${outside}社")
+        }
+        return list.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    }
+
+    private fun isGameCompanyBio(text: String, rawBrand: String): Boolean {
+        if (text.length < 15) return false
+        val keywords = listOf(
+            "游戏", "品牌", "会社", "开发", "视觉小说", "美少女", "Galgame", "galgame",
+            "社团", "株式会社", "厂商", "制作", "软件", "成人游戏", "恋爱冒险", "电子游戏",
+            "visual novel", "developer", "publisher", "brand", "company", "studio"
+        )
+        return keywords.any { text.contains(it, ignoreCase = true) } ||
+            (rawBrand.length >= 3 && text.contains(rawBrand, ignoreCase = true) && text.contains("动画"))
+    }
+
+    private fun fetchWikipediaBrandBio(candidates: List<String>, rawBrand: String): String? {
+        val wikiClient = client.newBuilder()
+            .connectTimeout(3_500, TimeUnit.MILLISECONDS)
+            .readTimeout(4_000, TimeUnit.MILLISECONDS)
+            .build()
+        val base = wikipediaApiBase.trimEnd('/')
+
+        val directTitles = buildList {
+            candidates.take(3).forEach { cand ->
+                add(cand)
+                add("$cand (遊戲品牌)")
+                add("$cand (游戏品牌)")
+                add("$cand (游戏公司)")
+            }
+        }.distinct().take(10)
+
+        fun queryExtracts(titles: List<String>): Pair<Boolean, String?> {
+            if (titles.isEmpty()) return false to null
+            val encoded = URLEncoder.encode(titles.joinToString("|"), "UTF-8")
+            val url = "$base/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1" +
+                "&redirects=1&variant=zh-cn&format=json&formatversion=2&titles=$encoded"
+            return runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", apiUserAgent)
+                    .build()
+                wikiClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use false to null
+                    val root = json.parseToJsonElement(resp.body?.string().orEmpty()).asObjectOrNull()
+                        ?: return@use false to null
+                    val pages = root["query"].asObjectOrNull()?.get("pages").asArrayOrNull()
+                        ?: return@use true to null
+                    val validExtracts = pages.mapNotNull { el ->
+                        val p = el.asObjectOrNull() ?: return@mapNotNull null
+                        if ((p["missing"] as? JsonPrimitive)?.booleanOrNull == true) return@mapNotNull null
+                        val ext = p["extract"].asStringOrEmpty().replace(Regex("\\s+"), " ").trim()
+                        if (ext.isBlank() || isMoegirlDisambiguation(ext) || ext.contains("消歧义页")) return@mapNotNull null
+                        if (!isGameCompanyBio(ext, rawBrand) || !isMostlyChinese(ext)) return@mapNotNull null
+                        ext.take(380)
+                    }
+                    true to validExtracts.firstOrNull()
+                }
+            }.getOrDefault(false to null)
+        }
+
+        val (reachable, directHit) = queryExtracts(directTitles)
+        if (!directHit.isNullOrBlank()) return directHit
+        if (!reachable) return null
+
+        // Fallback search on Wikipedia if reachable but direct title missed (e.g. different capitalization/disambiguation)
+        val primary = candidates.firstOrNull() ?: return null
+        val searchEncoded = URLEncoder.encode("$primary 游戏品牌", "UTF-8")
+        val searchUrl = "$base/w/api.php?action=query&list=search&srsearch=$searchEncoded&srlimit=3&format=json&formatversion=2"
+        val searchTitles = runCatching {
+            val req = Request.Builder().url(searchUrl).header("User-Agent", apiUserAgent).build()
+            wikiClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList<String>()
+                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).asObjectOrNull() ?: return@use emptyList<String>()
+                root["query"].asObjectOrNull()?.get("search").asArrayOrNull()
+                    ?.mapNotNull { it.asObjectOrNull()?.get("title").asStringOrEmpty().takeIf { t -> t.isNotBlank() } }
+                    .orEmpty()
+            }
+        }.getOrDefault(emptyList())
+
+        return queryExtracts(searchTitles).second
+    }
+
+    private fun fetchMoegirlBrandBio(candidates: List<String>, rawBrand: String): String? {
+        val queries = buildList {
+            candidates.forEach { cand ->
+                add(cand)
+                add("$cand(游戏品牌)")
+            }
+        }.distinct().take(6)
+
+        for (key in queries) {
+            val (_, rawExtract, _) = queryMoegirlPage(key, 440) ?: continue
+            if (isMoegirlDisambiguation(rawExtract)) continue
+            val cleaned = cleanMoegirlExtract(rawExtract, 380)
+            if (isGameCompanyBio(cleaned, rawBrand) && isMostlyChinese(cleaned)) {
+                return cleaned
+            }
+        }
+        return null
+    }
+
+    private fun fetchBaikeBrandBio(candidates: List<String>, rawBrand: String): String? {
+        for (key in candidates.take(4)) {
+            val obj = queryBaikeLemma(key, 380) ?: continue
+            val desc = obj["desc"].asStringOrEmpty()
+            val abs = obj["abstract"].asStringOrEmpty().trim()
+            if (isGameCompanyBio("$desc $abs", rawBrand) && isMostlyChinese(abs)) {
+                return abs.take(380)
+            }
+        }
+        return null
+    }
+
+    private fun fetchVndbProducerBio(candidates: List<String>): String? {
+        val base = vndbApiBase.trimEnd('/')
+        for (key in candidates.take(3)) {
+            val payload = buildJsonObject {
+                put("filters", buildJsonArray {
+                    add(JsonPrimitive("search"))
+                    add(JsonPrimitive("="))
+                    add(JsonPrimitive(key))
+                })
+                put("fields", "id,name,original,description")
+                put("results", 3)
+            }.toString()
+
+            val rawDesc = runCatching {
+                val req = Request.Builder()
+                    .url("$base/kana/producer")
+                    .header("User-Agent", apiUserAgent)
+                    .post(payload.toRequestBody(jsonMediaType))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val arr = json.parseToJsonElement(resp.body?.string().orEmpty())
+                        .asObjectOrNull()?.get("results").asArrayOrNull() ?: return@use null
+                    arr.mapNotNull { el ->
+                        val desc = stripVndbBbCodeAndSpoilers(el.asObjectOrNull()?.get("description").asStringOrEmpty())
+                        desc.takeIf { it.length >= 12 }
+                    }.firstOrNull()
+                }
+            }.getOrNull()
+
+            if (!rawDesc.isNullOrBlank()) {
+                val clean = rawDesc.take(380)
+                return if (isMostlyChinese(clean)) {
+                    clean
+                } else {
+                    translateEnglishToChinese(clean)?.takeIf { isMostlyChinese(it) } ?: clean
+                }
+            }
+        }
+        return null
     }
 
     private fun vndbRolePriority(roleCode: String): Int = when (roleCode) {

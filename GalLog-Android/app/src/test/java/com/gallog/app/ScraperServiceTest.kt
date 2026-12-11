@@ -34,6 +34,7 @@ class ScraperServiceTest {
             client = OkHttpClient(),
             bangumiApiBase = baseUrl,
             vndbApiBase = baseUrl,
+            wikipediaApiBase = baseUrl,
             moegirlApiBases = listOf(baseUrl),
             baikeApiBase = baseUrl,
             youdaoTranslateUrl = "$baseUrl/translate",
@@ -782,5 +783,85 @@ class ScraperServiceTest {
         val mako = detail.characters.first { it.name == "常陆茉子" }
         assertTrue(mako.description.contains("忍者少女"))
         assertEquals("小鸟居夕花", mako.cv)
+    }
+
+    @Test
+    fun fetchBrandProfile_respectsStrictPriorityWikipediaThenMoegirlThenOtherSources() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    // 1. Wikipedia endpoint (/w/api.php)
+                    path.startsWith("/w/api.php") -> {
+                        if (path.contains("%E6%9F%9A%E5%AD%90%E7%A4%BE")) {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"query":{"pages":[{"title":"YUZUSOFT","extract":"YUZUSOFT是日本知名美少女游戏品牌，通称柚子社，来自维基百科。"}]}}"""
+                            )
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"query":{"pages":[{"title":"Missing","missing":true}],"search":[]}}"""
+                            )
+                        }
+                    }
+
+                    // 2. Moegirlpedia endpoint (/api.php)
+                    path.startsWith("/api.php") -> {
+                        when {
+                            path.contains("%E6%9F%9A%E5%AD%90%E7%A4%BE") -> MockResponse().setResponseCode(200).setBody(
+                                """{"query":{"pages":[{"title":"柚子社","extract":"萌娘百科的柚子社简介不应覆盖维基百科。"}]}}"""
+                            )
+                            path.contains("Key") -> MockResponse().setResponseCode(200).setBody(
+                                """{"query":{"pages":[{"title":"Key","extract":"Key是位于日本大阪的游戏制作公司VISUAL ARTS旗下的美少女游戏品牌，来自萌娘百科。"}]}}"""
+                            )
+                            else -> MockResponse().setResponseCode(200).setBody(
+                                """{"query":{"pages":[{"title":"Other","missing":true}]}}"""
+                            )
+                        }
+                    }
+
+                    // 3a. Baidu Baike endpoint
+                    path.startsWith("/api/openapi/BaikeLemmaCardApi") -> {
+                        if (path.contains("Frontwing")) {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"desc":"日本游戏公司","abstract":"Frontwing是日本知名美少女游戏与视觉小说开发公司，代表作灰色的果实。"}"""
+                            )
+                        } else {
+                            MockResponse().setResponseCode(200).setBody("""{"errno":2}""")
+                        }
+                    }
+
+                    // 3b. VNDB Producer endpoint + translation fallback
+                    path == "/kana/producer" -> MockResponse().setResponseCode(200).setBody(
+                        """{"results":[{"id":"p1","name":"Circus","description":"Japanese visual novel developer founded in 1999."}]}"""
+                    )
+
+                    path == "/translate" -> MockResponse().setResponseCode(200).setBody(
+                        """<html><body><ul id="translateResult"><li>成立于1999年的日本视觉小说开发公司。</li></ul></body></html>"""
+                    )
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        // Priority 1: Wikipedia wins over Moegirlpedia
+        val yuzu = service.fetchBrandProfile("Yuzusoft (柚子社)")
+        assertEquals("维基百科", yuzu?.source)
+        assertTrue(yuzu?.summary.orEmpty().contains("维基百科"))
+
+        // Priority 2: Wikipedia missing -> Moegirlpedia wins
+        val key = service.fetchBrandProfile("Key")
+        assertEquals("萌娘百科", key?.source)
+        assertTrue(key?.summary.orEmpty().contains("VISUAL ARTS"))
+
+        // Priority 3a: Wikipedia & Moegirlpedia missing -> Baidu Baike fallback
+        val fw = service.fetchBrandProfile("Frontwing")
+        assertEquals("百度百科", fw?.source)
+        assertTrue(fw?.summary.orEmpty().contains("灰色的果实"))
+
+        // Priority 3b: All Chinese wikis missing -> VNDB Producer + auto Chinese translation
+        val circus = service.fetchBrandProfile("Circus")
+        assertEquals("VNDB", circus?.source)
+        assertEquals("成立于1999年的日本视觉小说开发公司。", circus?.summary)
     }
 }

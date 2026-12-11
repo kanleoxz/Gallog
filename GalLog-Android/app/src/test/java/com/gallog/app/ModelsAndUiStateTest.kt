@@ -87,6 +87,12 @@ class ModelsAndUiStateTest {
         val tearjerkerState = baseState.copy(selectedTagFilter = "催泪")
         assertEquals(listOf("3"), tearjerkerState.filteredGames.map { it.id })
 
+        // Filter by brand / production company
+        assertEquals(3, baseState.allBrands.size)
+        val spriteState = baseState.copy(selectedBrandFilter = "sprite")
+        assertTrue(spriteState.hasActiveFilters)
+        assertEquals(listOf("2"), spriteState.filteredGames.map { it.id })
+
         // Search by character name (case-insensitive)
         val charSearchState = baseState.copy(searchQuery = "美咲")
         assertEquals(listOf("2"), charSearchState.filteredGames.map { it.id })

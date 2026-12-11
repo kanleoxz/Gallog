@@ -3,6 +3,7 @@ package com.gallog.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +24,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +40,7 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,8 +60,10 @@ import androidx.compose.ui.unit.sp
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
+import com.gallog.app.ui.components.BrandProfileCard
 import com.gallog.app.ui.components.FourDimensionRadarChart
 import com.gallog.app.ui.components.GalLogImage
+import com.gallog.app.ui.components.GameCalendarCard
 import com.gallog.app.ui.components.HorizontalRankBar
 import com.gallog.app.ui.components.MonthlyTrendChart
 import com.gallog.app.ui.components.PieSlice
@@ -77,17 +84,37 @@ import java.util.Locale
 fun DashboardScreen(
     uiState: GalLogUiState,
     onShowToast: (String) -> Unit,
-    onOpenRecommendPoster: () -> Unit = {}
+    onOpenRecommendPoster: () -> Unit = {},
+    onGameClick: (String) -> Unit = {},
+    onEnsureBrandProfile: (String) -> Unit = {},
+    onRefreshBrandProfile: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isSharing by remember { mutableStateOf(false) }
+    var selectedBrand by remember { mutableStateOf<String?>(null) }
 
-    val games = uiState.games
+    val allBrands = uiState.allBrands
+    LaunchedEffect(uiState.games) {
+        if (selectedBrand != null && uiState.games.none { it.brand.trim() == selectedBrand }) {
+            selectedBrand = null
+        }
+    }
+    LaunchedEffect(selectedBrand) {
+        selectedBrand?.let { onEnsureBrandProfile(it) }
+    }
+
+    val games = remember(uiState.games, selectedBrand) {
+        if (selectedBrand == null) {
+            uiState.games
+        } else {
+            uiState.games.filter { it.brand.trim() == selectedBrand }
+        }
+    }
     val totalGames = games.size
     val clearedGames = games.count { it.status == GameStatus.CLEARED || it.status == GameStatus.ALL_CLEAR }
     val totalClearedRoutes = games.sumOf { it.clearedRouteCount }
-    val totalRoutes = games.sumOf { it.characters.size }
+    val totalRoutes = games.sumOf { it.routeCharacters.size }
     val totalHours = games.sumOf { it.playHours.toDouble() }
     val ratedGames = games.filter { it.rating > 0f }
     val avgRating = if (ratedGames.isEmpty()) 0.0 else ratedGames.map { it.rating.toDouble() }.average()
@@ -174,7 +201,11 @@ fun DashboardScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "${uiState.settings.playerNickname} 的数据概览",
+                                text = if (selectedBrand != null) {
+                                    "$selectedBrand · 会社数据"
+                                } else {
+                                    "${uiState.settings.playerNickname} 的数据概览"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -182,7 +213,7 @@ fun DashboardScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "均分 ${String.format(Locale.US, "%.1f", avgRating)} · 全线攻略率 ${if (totalRoutes == 0) 0 else (totalClearedRoutes * 100 / totalRoutes)}%",
+                                text = "均分 ${String.format(Locale.US, "%.1f", avgRating)} · 可推线攻略率 ${if (totalRoutes == 0) 0 else (totalClearedRoutes * 100 / totalRoutes)}%",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -196,9 +227,14 @@ fun DashboardScreen(
                         onClick = {
                             isSharing = true
                             scope.launch {
+                                val posterNick = if (selectedBrand != null) {
+                                    "${uiState.settings.playerNickname} ($selectedBrand)"
+                                } else {
+                                    uiState.settings.playerNickname
+                                }
                                 val res = ShareCardGenerator.shareDashboardPoster(
                                     context = context,
-                                    nickname = uiState.settings.playerNickname,
+                                    nickname = posterNick,
                                     games = games
                                 )
                                 isSharing = false
@@ -219,6 +255,55 @@ fun DashboardScreen(
                         Text(if (isSharing) "生成中" else "海报", style = MaterialTheme.typography.labelMedium)
                     }
                 }
+
+                // Per-Company Data Scope Selector
+                if (allBrands.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            FilterChip(
+                                selected = selectedBrand == null,
+                                onClick = { selectedBrand = null },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Business,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                label = { Text("全部会社 (${uiState.games.size})", fontSize = 12.sp) },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selectedBrand == null,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            )
+                        }
+                        items(allBrands) { (brand, count) ->
+                            val isSel = selectedBrand == brand
+                            FilterChip(
+                                selected = isSel,
+                                onClick = { selectedBrand = if (isSel) null else brand },
+                                label = { Text("$brand ($count)", fontSize = 12.sp) },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSel,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            )
+                        }
+                    }
+                }
             }
         }
         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
@@ -228,6 +313,18 @@ fun DashboardScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            selectedBrand?.let { brand ->
+                item(key = "dash_brand_$brand") {
+                    BrandProfileCard(
+                        brandName = brand,
+                        brandGames = games,
+                        profile = uiState.brandProfiles[brand],
+                        isLoading = brand in uiState.loadingBrands,
+                        onRefresh = { onRefreshBrandProfile(brand) }
+                    )
+                }
+            }
+
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -334,6 +431,65 @@ fun DashboardScreen(
                 }
             }
 
+            if (games.isNotEmpty()) {
+                item {
+                    GameCalendarCard(
+                        games = games,
+                        scopeKey = selectedBrand ?: "all",
+                        onGameClick = onGameClick
+                    )
+                }
+            }
+
+            if (selectedBrand != null && games.isNotEmpty()) {
+                item {
+                    DashboardSectionCard(title = "$selectedBrand 收录作品 (${games.size})") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            games.sortedByDescending { it.rating }.forEach { g ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onGameClick(g.id) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = g.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${g.status.label} · 可推线 ${g.clearedRouteCount}/${g.routeCharacters.size} · ${String.format(Locale.US, "%.1fh", g.playHours)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (g.rating > 0f) "★ ${String.format(Locale.US, "%.1f", g.rating)}" else "未评分",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (g.rating > 0f) GoogleAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (games.isEmpty()) {
                 item {
                     OutlinedCard(
@@ -390,13 +546,20 @@ fun DashboardScreen(
                     }
                 }
 
-                if (topBrands.isNotEmpty()) {
+                if (selectedBrand == null && topBrands.isNotEmpty()) {
                     item {
                         DashboardSectionCard(title = "最常推的开发社团 TOP 5") {
                             val maxB = topBrands.first().value
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 topBrands.forEach { (brand, count) ->
-                                    HorizontalRankBar(brand, count, maxB, GoogleBlue)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { selectedBrand = brand }
+                                    ) {
+                                        HorizontalRankBar(brand, count, maxB, GoogleBlue)
+                                    }
                                 }
                             }
                         }

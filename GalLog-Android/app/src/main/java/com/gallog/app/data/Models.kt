@@ -126,11 +126,20 @@ data class AppSettings(
 )
 
 @Serializable
+data class BrandProfile(
+    val brand: String,
+    val summary: String,
+    val source: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
 data class BackupPayload(
     val version: Int = 1,
     val exportedAt: String = "",
     val settings: AppSettings = AppSettings(),
-    val games: List<GameEntry> = emptyList()
+    val games: List<GameEntry> = emptyList(),
+    val brandProfiles: Map<String, BrandProfile> = emptyMap()
 )
 
 data class SearchCandidate(

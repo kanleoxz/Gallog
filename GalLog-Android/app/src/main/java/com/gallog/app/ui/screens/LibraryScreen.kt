@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -86,9 +87,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
+import com.gallog.app.ui.components.BrandProfileCard
 import com.gallog.app.ui.components.EditGameInfoDialog
 import com.gallog.app.ui.components.GalLogImage
 import com.gallog.app.ui.theme.GoogleAmber
@@ -104,6 +107,10 @@ import java.util.Locale
 fun LibraryScreen(
     uiState: GalLogUiState,
     onStatusFilterChange: (GameStatus?) -> Unit,
+    onBrandFilterChange: (String?) -> Unit = {},
+    onToggleGroupByBrand: () -> Unit = {},
+    onEnsureBrandProfile: (String) -> Unit = {},
+    onRefreshBrandProfile: (String) -> Unit = {},
     onTagFilterChange: (String?) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onSortOptionChange: (SortOption) -> Unit,
@@ -499,6 +506,94 @@ fun LibraryScreen(
                         }
                     }
 
+                    // Production Company / Brand Classification Chips
+                    if (uiState.allBrands.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (uiState.groupByBrand) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (uiState.groupByBrand) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onToggleGroupByBrand)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Business,
+                                            contentDescription = null,
+                                            tint = if (uiState.groupByBrand) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = if (uiState.groupByBrand) "已按会社分组" else "按会社分类",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (uiState.groupByBrand) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            items(uiState.allBrands) { (brand, count) ->
+                                val selected = uiState.selectedBrandFilter == brand
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                    },
+                                    border = if (selected) {
+                                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                                    } else {
+                                        null
+                                    },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onBrandFilterChange(brand) }
+                                ) {
+                                    Text(
+                                        text = "$brand ($count)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Tag Filter Chips
                     if (uiState.allTags.isNotEmpty() || uiState.hasActiveFilters) {
                         LazyRow(
@@ -560,31 +655,94 @@ fun LibraryScreen(
                 onResetFilters = onResetFilters
             )
         } else {
+            val activeBrand = uiState.selectedBrandFilter
+            val groupedByBrand = remember(uiState.filteredGames, uiState.groupByBrand, activeBrand) {
+                if (uiState.groupByBrand && activeBrand == null) {
+                    GameDomainLogic.groupGamesByBrand(uiState.filteredGames)
+                } else {
+                    emptyList()
+                }
+            }
+
             LazyColumn(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(uiState.filteredGames, key = { it.id }) { game ->
-                    GameLibraryCard(
-                        game = game,
-                        isMultiSelectMode = isMultiSelectMode,
-                        isSelected = game.id in selectedIds,
-                        onClick = {
-                            if (isMultiSelectMode) {
-                                toggleSelection(game.id)
-                            } else {
-                                onGameClick(game.id)
-                            }
-                        },
-                        onLongClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (isMultiSelectMode) {
-                                toggleSelection(game.id)
-                            } else {
-                                actionSheetGameId = game.id
-                            }
+                if (activeBrand != null) {
+                    item(key = "brand_header_$activeBrand") {
+                        LaunchedEffect(activeBrand) {
+                            onEnsureBrandProfile(activeBrand)
                         }
-                    )
+                        BrandProfileCard(
+                            brandName = activeBrand,
+                            brandGames = uiState.filteredGames,
+                            profile = uiState.brandProfiles[activeBrand],
+                            isLoading = activeBrand in uiState.loadingBrands,
+                            onRefresh = { onRefreshBrandProfile(activeBrand) }
+                        )
+                    }
+                }
+
+                if (groupedByBrand.isNotEmpty()) {
+                    groupedByBrand.forEach { (brandName, brandGames) ->
+                        item(key = "brand_group_$brandName") {
+                            LaunchedEffect(brandName) {
+                                onEnsureBrandProfile(brandName)
+                            }
+                            BrandProfileCard(
+                                brandName = brandName,
+                                brandGames = brandGames,
+                                profile = uiState.brandProfiles[brandName],
+                                isLoading = brandName in uiState.loadingBrands,
+                                onRefresh = { onRefreshBrandProfile(brandName) }
+                            )
+                        }
+                        items(brandGames, key = { it.id }) { game ->
+                            GameLibraryCard(
+                                game = game,
+                                isMultiSelectMode = isMultiSelectMode,
+                                isSelected = game.id in selectedIds,
+                                onClick = {
+                                    if (isMultiSelectMode) {
+                                        toggleSelection(game.id)
+                                    } else {
+                                        onGameClick(game.id)
+                                    }
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (isMultiSelectMode) {
+                                        toggleSelection(game.id)
+                                    } else {
+                                        actionSheetGameId = game.id
+                                    }
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    items(uiState.filteredGames, key = { it.id }) { game ->
+                        GameLibraryCard(
+                            game = game,
+                            isMultiSelectMode = isMultiSelectMode,
+                            isSelected = game.id in selectedIds,
+                            onClick = {
+                                if (isMultiSelectMode) {
+                                    toggleSelection(game.id)
+                                } else {
+                                    onGameClick(game.id)
+                                }
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                if (isMultiSelectMode) {
+                                    toggleSelection(game.id)
+                                } else {
+                                    actionSheetGameId = game.id
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }

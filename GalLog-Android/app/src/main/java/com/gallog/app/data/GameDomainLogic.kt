@@ -11,6 +11,21 @@ data class RecommendationPosterOptions(
     val includePlayHours: Boolean = true
 )
 
+enum class CalendarEventType(val label: String, val sortOrder: Int) {
+    GAME_CLEARED("游戏通关", 0),
+    ROUTE_CLEARED("角色线通关", 1),
+    GAME_STARTED("开始游玩", 2)
+}
+
+data class CalendarEvent(
+    val date: String,
+    val type: CalendarEventType,
+    val gameId: String,
+    val gameTitle: String,
+    val detail: String = "",
+    val brand: String = ""
+)
+
 /**
  * Pure domain state transitions for game & route tracking, extracted for deterministic unit testing.
  */
@@ -254,5 +269,81 @@ object GameDomainLogic {
                     .thenByDescending { it.updatedAt }
             )
             .take(maxCount)
+    }
+
+    private val isoDateRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+
+    /**
+     * Extracts all dated gameplay milestones (game completions, character route completions,
+     * and start dates) for the interactive Game Calendar, sorted newest first.
+     */
+    fun buildCalendarEvents(games: List<GameEntry>): List<CalendarEvent> {
+        val events = mutableListOf<CalendarEvent>()
+        for (game in games) {
+            val cleanFinish = game.finishDate.trim()
+            if (isoDateRegex.matches(cleanFinish)) {
+                events.add(
+                    CalendarEvent(
+                        date = cleanFinish,
+                        type = CalendarEventType.GAME_CLEARED,
+                        gameId = game.id,
+                        gameTitle = game.title,
+                        detail = if (game.status == GameStatus.ALL_CLEAR) "全线制霸" else "通关达成",
+                        brand = game.brand.trim()
+                    )
+                )
+            }
+            for (ch in game.characters) {
+                val cleanRouteDate = ch.clearedDate.trim()
+                if (ch.status == RouteStatus.CLEARED && isoDateRegex.matches(cleanRouteDate)) {
+                    events.add(
+                        CalendarEvent(
+                            date = cleanRouteDate,
+                            type = CalendarEventType.ROUTE_CLEARED,
+                            gameId = game.id,
+                            gameTitle = game.title,
+                            detail = ch.name,
+                            brand = game.brand.trim()
+                        )
+                    )
+                }
+            }
+            val cleanStart = game.startDate.trim()
+            if (isoDateRegex.matches(cleanStart)) {
+                events.add(
+                    CalendarEvent(
+                        date = cleanStart,
+                        type = CalendarEventType.GAME_STARTED,
+                        gameId = game.id,
+                        gameTitle = game.title,
+                        detail = "开始游玩",
+                        brand = game.brand.trim()
+                    )
+                )
+            }
+        }
+        return events.sortedWith(
+            compareByDescending<CalendarEvent> { it.date }
+                .thenBy { it.type.sortOrder }
+                .thenBy { it.gameTitle }
+                .thenBy { it.detail }
+        )
+    }
+
+    const val UNASSIGNED_BRAND_LABEL = "未分类会社"
+
+    /**
+     * Groups games by their production company/brand, placing named studios first
+     * (ordered by game count descending, then alphabetically) and unassigned games last.
+     */
+    fun groupGamesByBrand(games: List<GameEntry>): List<Pair<String, List<GameEntry>>> {
+        val grouped = games.groupBy { it.brand.trim().ifBlank { UNASSIGNED_BRAND_LABEL } }
+        return grouped.entries
+            .sortedWith(
+                compareBy<Map.Entry<String, List<GameEntry>>> { if (it.key == UNASSIGNED_BRAND_LABEL) 1 else 0 }
+                    .thenByDescending { it.value.size }
+                    .thenBy { it.key.lowercase() }
+            )
+            .map { it.key to it.value }
     }
 }

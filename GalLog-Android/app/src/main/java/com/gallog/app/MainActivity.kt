@@ -217,6 +217,10 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                             0 -> LibraryScreen(
                                 uiState = uiState,
                                 onStatusFilterChange = { vm.setStatusFilter(it) },
+                                onBrandFilterChange = { vm.setBrandFilter(it) },
+                                onToggleGroupByBrand = { vm.toggleGroupByBrand() },
+                                onEnsureBrandProfile = { vm.ensureBrandProfile(it) },
+                                onRefreshBrandProfile = { vm.ensureBrandProfile(it, forceRefresh = true) },
                                 onTagFilterChange = { vm.setTagFilter(it) },
                                 onSearchQueryChange = { vm.setSearchQuery(it) },
                                 onSortOptionChange = { vm.setSortOption(it) },
@@ -239,7 +243,10 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                             1 -> DashboardScreen(
                                 uiState = uiState,
                                 onShowToast = { vm.showToast(it) },
-                                onOpenRecommendPoster = { recommendationInitialIds = emptySet() }
+                                onOpenRecommendPoster = { recommendationInitialIds = emptySet() },
+                                onGameClick = { selectedGameId = it },
+                                onEnsureBrandProfile = { vm.ensureBrandProfile(it) },
+                                onRefreshBrandProfile = { vm.ensureBrandProfile(it, forceRefresh = true) }
                             )
 
                             2 -> SettingsScreen(
