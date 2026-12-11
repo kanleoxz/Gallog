@@ -1,6 +1,8 @@
 # Android / Gradle local & build artifacts
 local.properties
 .gradle/
+.kotlin/
+**/.kotlin/
 **/build/
 *.apk
 *.aab
