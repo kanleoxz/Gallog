@@ -55,7 +55,7 @@ compose.desktop {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "GalLog"
             packageVersion = "1.3.0"
-            description = "GalLog - Galgame 游玩进度与数据统计管理桌面端"
+            description = "GalLog - Galgame Playtime & Route Manager"
             vendor = "GalLog"
             copyright = "Copyright (c) 2026 GalLog"
 

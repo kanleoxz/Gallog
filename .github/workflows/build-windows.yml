@@ -34,14 +34,22 @@ jobs:
       - name: Build Windows Portable ZIP (GalLog.exe)
         run: .\gradlew.bat packagePortableZip --console=plain
 
-      - name: Build Windows MSI Installer
-        run: .\gradlew.bat packageMsi --console=plain
-
       - name: Upload Windows Portable ZIP
         uses: actions/upload-artifact@v4
         with:
           name: GalLog-Windows-Portable
           path: GalLog-Windows/build/portable/GalLog-*-Windows-Portable.zip
+
+      - name: Build Windows MSI Installer
+        run: |
+          .\gradlew.bat packageMsi --console=plain
+          if ($LASTEXITCODE -ne 0) {
+            Get-ChildItem build\compose\logs\packageMsi\*.txt -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "=== $($_.Name) ==="
+              Get-Content $_.FullName
+            }
+            exit $LASTEXITCODE
+          }
 
       - name: Upload Windows MSI Installer
         uses: actions/upload-artifact@v4
