@@ -87,7 +87,8 @@ fun GameDetailScreenLightPreview() {
             onToggleFavorite = {},
             onUpdateCharacterNote = { _, _ -> },
             onUpdateCharacterAvatar = { _, _ -> },
-            onAddCustomCharacter = { _, _, _, _, _ -> },
+            onUpdateCharacterCategory = { _, _ -> },
+            onAddCustomCharacter = { _, _, _, _, _, _ -> },
             onRemoveCharacter = {}
         )
     }

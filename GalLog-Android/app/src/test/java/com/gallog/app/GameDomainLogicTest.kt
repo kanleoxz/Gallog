@@ -1,5 +1,6 @@
 package com.gallog.app
 
+import com.gallog.app.data.CharacterCategory
 import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
@@ -179,5 +180,42 @@ class GameDomainLogicTest {
             maxCount = 2
         )
         assertEquals(listOf("a", "b"), chosen.map { it.id })
+    }
+
+    @Test
+    fun sortCharactersByCategoryAndAllClear_tracksOnlyPlayableRoutes() {
+        val side = CharacterRoute(id = "s1", name = "配角", role = "配角", category = CharacterCategory.NON_ROUTE)
+        val protag = CharacterRoute(id = "p1", name = "主人公", role = "主人公", category = CharacterCategory.PROTAGONIST)
+        val heroine1 = CharacterRoute(id = "r1", name = "女主1", role = "女主角", category = CharacterCategory.ROUTE, status = RouteStatus.CLEARED)
+        val heroine2 = CharacterRoute(id = "r2", name = "女主2", role = "女主角", category = CharacterCategory.ROUTE, status = RouteStatus.IN_PROGRESS)
+
+        val sorted = GameDomainLogic.sortCharactersByCategory(listOf(side, protag, heroine1, heroine2))
+        assertEquals(listOf("r1", "r2", "p1", "s1"), sorted.map { it.id })
+
+        val game = GameEntry(id = "g", title = "测试", status = GameStatus.PLAYING, characters = sorted)
+        val (afterClear, justAllClear) = GameDomainLogic.applyRouteStatusUpdate(game, "r2", RouteStatus.CLEARED, "2026-12-11")
+        // Clearing both ROUTE heroines achieves ALL_CLEAR even though protagonist & side are NOT_STARTED
+        assertTrue(justAllClear)
+        assertEquals(GameStatus.ALL_CLEAR, afterClear.status)
+        assertEquals(2, afterClear.clearedRouteCount)
+        assertEquals(2, afterClear.routeCharacters.size)
+
+        // Adding another non-route character keeps ALL_CLEAR intact
+        val afterAddSide = GameDomainLogic.applyAddCharacter(
+            afterClear,
+            CharacterRoute(id = "s2", name = "新配角", category = CharacterCategory.NON_ROUTE)
+        )
+        assertEquals(GameStatus.ALL_CLEAR, afterAddSide.status)
+        assertEquals(listOf("r1", "r2", "p1", "s1", "s2"), afterAddSide.characters.map { it.id })
+
+        // Promoting side character s1 to ROUTE moves it ahead of protagonist and downgrades ALL_CLEAR
+        val (afterPromote, _) = GameDomainLogic.applyUpdateCharacterCategory(
+            afterAddSide,
+            "s1",
+            CharacterCategory.ROUTE,
+            "2026-12-11"
+        )
+        assertEquals(GameStatus.PLAYING, afterPromote.status)
+        assertEquals(listOf("r1", "r2", "s1", "p1", "s2"), afterPromote.characters.map { it.id })
     }
 }

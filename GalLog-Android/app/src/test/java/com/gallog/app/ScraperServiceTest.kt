@@ -1,6 +1,7 @@
 package com.gallog.app
 
 import com.gallog.app.data.AppSettings
+import com.gallog.app.data.CharacterCategory
 import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.DataSourceMode
 import com.gallog.app.data.GameEntry
@@ -32,7 +33,10 @@ class ScraperServiceTest {
         service = ScraperService(
             client = OkHttpClient(),
             bangumiApiBase = baseUrl,
-            vndbApiBase = baseUrl
+            vndbApiBase = baseUrl,
+            baikeApiBase = baseUrl,
+            youdaoTranslateUrl = "$baseUrl/translate",
+            myMemoryApiBase = baseUrl
         )
     }
 
@@ -568,5 +572,100 @@ class ScraperServiceTest {
         assertEquals("保留我的进度", nene.note)
         assertEquals("https://t.vndb.org/ch/1/1.jpg", nene.avatarUrl)
         assertEquals("綾地 寧々 / Ayachi Nene", nene.originalName)
+    }
+
+    @Test
+    fun searchAndDetailVndb_extractsScreenshotsAdultFlagSorts3TierCastAndLocalizesBiosToChinese() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/kana/vn" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "results": [
+                            {
+                              "id": "v12849",
+                              "title": "Ao no Kanata no Four Rhythm",
+                              "alttitle": "蒼の彼方のフォーリズム",
+                              "titles": [
+                                {"lang": "ja", "title": "蒼の彼方のフォーリズム", "official": true, "main": true},
+                                {"lang": "zh-Hans", "title": "苍之彼方的四重奏", "official": true, "main": false},
+                                {"lang": "en", "title": "Aokana", "official": true, "main": false}
+                              ],
+                              "description": "An inspiring story about flying circus sports in a coastal island archipelago.",
+                              "image": {"url": "https://t.vndb.org/cv/55/79855.jpg"},
+                              "developers": [{"name": "sprite"}],
+                              "tags": [
+                                {"name": "Sports", "rating": 2.9, "spoiler": 0, "category": "cont"},
+                                {"name": "Sexual Content", "rating": 2.5, "spoiler": 0, "category": "ero"}
+                              ],
+                              "screenshots": [
+                                {"url": "https://t.vndb.org/sf/18/149418.jpg", "sexual": 0},
+                                {"url": "https://t.vndb.org/sf/99/explicit.jpg", "sexual": 2},
+                                {"url": "https://t.vndb.org/sf/19/149419.jpg", "sexual": 0}
+                              ]
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+
+                    path == "/kana/character" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "more": false,
+                          "results": [
+                            {"id": "c_side", "name": "Inui Saki", "original": "乾 沙希", "description": "A cool and calculating flying circus ace.", "image": {"url": "https://t.vndb.org/ch/18/28118.jpg"}, "vns": [{"id": "v12849", "role": "side"}]},
+                            {"id": "c_main", "name": "Hinata Masaya", "original": "日向 晶也", "description": "The coach protagonist.", "image": {"url": "https://t.vndb.org/ch/16/28116.jpg"}, "vns": [{"id": "v12849", "role": "main"}]},
+                            {"id": "c_heroine", "name": "Kurashina Asuka", "original": "倉科 明日香", "description": "A cheerful transfer student.", "image": {"url": "https://t.vndb.org/ch/12/28112.jpg"}, "vns": [{"id": "v12849", "role": "primary"}]}
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+
+                    path.startsWith("/api/openapi/BaikeLemmaCardApi") -> {
+                        when {
+                            path.contains("%E8%8B%8D%E4%B9%8B%E5%BD%BC%E6%96%B9") -> MockResponse().setResponseCode(200).setBody(
+                                """{"desc":"sprite制作的美少女游戏","abstract":"《苍之彼方的四重奏》是sprite开发的恋爱冒险游戏，围绕天空竞技FC展开青春物语。"}"""
+                            )
+                            path.contains("%E4%BB%93%E7%A7%91%E6%98%8E%E6%97%A5%E9%A6%99") -> MockResponse().setResponseCode(200).setBody(
+                                """{"desc":"游戏《苍之彼方的四重奏》中的女主角","abstract":"仓科明日香是转入久奈滨学院的元气少女，对天空竞技满怀热情。","card":[{"name":"配音","value":["<a>泽田夏</a>"]}]}"""
+                            )
+                            else -> MockResponse().setResponseCode(200).setBody("""{"errno":2}""")
+                        }
+                    }
+
+                    path == "/translate" -> MockResponse().setResponseCode(200).setBody(
+                        """<html><body><ul id="translateResult"><li>冷静且善于计算的空中竞技王牌选手。</li></ul></body></html>"""
+                    )
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val searchResp = service.searchGames("苍之彼方的四重奏", DataSourceMode.VNDB, AppSettings())
+        val cand = searchResp.candidates.first()
+        assertEquals(true, cand.isAdult)
+
+        val detail = service.fetchFullGameDetails(cand, AppSettings())
+        assertEquals(true, detail.isAdult)
+        assertEquals(listOf("https://t.vndb.org/sf/18/149418.jpg", "https://t.vndb.org/sf/19/149419.jpg"), detail.screenshots)
+        assertTrue(detail.summary.contains("恋爱冒险游戏"))
+
+        // Strict 3-tier order: ROUTE (仓科明日香) -> PROTAGONIST (日向晶也) -> NON_ROUTE (乾沙希)
+        assertEquals(3, detail.characters.size)
+        assertEquals("仓科明日香", detail.characters[0].name)
+        assertEquals(CharacterCategory.ROUTE, detail.characters[0].effectiveCategory)
+        assertTrue(detail.characters[0].description.contains("元气少女"))
+        assertEquals("泽田夏", detail.characters[0].cv)
+
+        assertEquals("日向晶也", detail.characters[1].name)
+        assertEquals(CharacterCategory.PROTAGONIST, detail.characters[1].effectiveCategory)
+
+        assertEquals("乾沙希", detail.characters[2].name)
+        assertEquals(CharacterCategory.NON_ROUTE, detail.characters[2].effectiveCategory)
+        assertEquals("冷静且善于计算的空中竞技王牌选手。", detail.characters[2].description)
     }
 }

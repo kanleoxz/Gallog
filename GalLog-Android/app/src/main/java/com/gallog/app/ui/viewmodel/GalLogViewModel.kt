@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gallog.app.data.AppSettings
 import com.gallog.app.data.BackupPayload
+import com.gallog.app.data.CharacterCategory
 import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.DataSourceMode
 import com.gallog.app.data.GameDomainLogic
@@ -396,14 +397,21 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         cv: String,
         role: String,
         desc: String,
-        avatarUrl: String = ""
+        avatarUrl: String = "",
+        category: CharacterCategory = CharacterCategory.ROUTE
     ) {
         if (name.isBlank()) return
+        val defaultRole = when (category) {
+            CharacterCategory.ROUTE -> "女主角"
+            CharacterCategory.PROTAGONIST -> "主人公（玩家）"
+            CharacterCategory.NON_ROUTE -> "无个人线 / 配角"
+        }
         val newChar = CharacterRoute(
             name = name.trim(),
             avatarUrl = avatarUrl.trim(),
             cv = cv.trim(),
-            role = role.trim().ifBlank { "女主角" },
+            role = role.trim().ifBlank { defaultRole },
+            category = category,
             description = desc.trim()
         )
         _uiState.update { state ->
@@ -415,6 +423,26 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 games = newGames,
                 toastMessage = "已添加角色「${newChar.name}」"
+            )
+        }
+    }
+
+    fun updateCharacterCategory(gameId: String, characterId: String, newCategory: CharacterCategory) {
+        val today = repository.todayString()
+        _uiState.update { state ->
+            val game = state.games.find { it.id == gameId } ?: return@update state
+            val (updatedGame, justAllClear) = GameDomainLogic.applyUpdateCharacterCategory(
+                game = game,
+                characterId = characterId,
+                newCategory = newCategory,
+                today = today
+            )
+            val stamped = updatedGame.copy(updatedAt = System.currentTimeMillis())
+            val newGames = state.games.map { if (it.id == gameId) stamped else it }
+            persist(newGames, state.settings)
+            state.copy(
+                games = newGames,
+                toastMessage = if (justAllClear) "恭喜！《${game.title}》全线制霸达成！" else "已切换角色分类为「${newCategory.label}」"
             )
         }
     }
@@ -440,6 +468,8 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val enriched = scraper.enrichGameArtwork(target)
                 val changed = enriched.coverUrl != target.coverUrl ||
+                    enriched.screenshots != target.screenshots ||
+                    enriched.isAdult != target.isAdult ||
                     enriched.characters != target.characters ||
                     enriched.tags != target.tags ||
                     enriched.title != target.title ||
@@ -450,12 +480,14 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                     val stamped = enriched.copy(updatedAt = System.currentTimeMillis())
                     val addedChars = (stamped.characters.size - target.characters.size).coerceAtLeast(0)
                     val addedTags = (stamped.tags.size - target.tags.size).coerceAtLeast(0)
+                    val addedShots = (stamped.screenshots.size - target.screenshots.size).coerceAtLeast(0)
                     val portraitCount = stamped.characters.count { it.avatarUrl.isNotBlank() }
                     val msg = buildString {
                         append("已同步补全")
                         if (addedChars > 0) append(" $addedChars 位角色")
                         if (addedTags > 0) append(" $addedTags 个标签")
-                        if (addedChars == 0 && addedTags == 0) append("标题与立绘")
+                        if (addedShots > 0) append(" $addedShots 张画面")
+                        if (addedChars == 0 && addedTags == 0 && addedShots == 0) append("中文简介、分级与立绘")
                         append("（共 ${stamped.characters.size} 位角色，$portraitCount 张立绘）")
                     }
                     _uiState.update { state ->

@@ -21,19 +21,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -81,7 +89,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.gallog.app.data.CharacterCategory
 import com.gallog.app.data.CharacterRoute
+import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
@@ -89,6 +101,7 @@ import com.gallog.app.ui.components.EditGameInfoDialog
 import com.gallog.app.ui.components.GalLogImage
 import com.gallog.app.ui.components.ShareCardGenerator
 import com.gallog.app.ui.components.copyUriToPrivateImage
+import com.gallog.app.ui.theme.GoogleAmber
 import com.gallog.app.ui.theme.GoogleBlue
 import com.gallog.app.ui.theme.GoogleGreen
 import com.gallog.app.ui.theme.GoogleRed
@@ -112,7 +125,8 @@ fun GameDetailScreen(
     onToggleFavorite: (String) -> Unit,
     onUpdateCharacterNote: (String, String) -> Unit,
     onUpdateCharacterAvatar: (String, String) -> Unit,
-    onAddCustomCharacter: (String, String, String, String, String) -> Unit,
+    onUpdateCharacterCategory: (String, CharacterCategory) -> Unit = { _, _ -> },
+    onAddCustomCharacter: (String, String, String, String, String, CharacterCategory) -> Unit,
     onRemoveCharacter: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -124,6 +138,7 @@ fun GameDetailScreen(
     var showAddTagDialog by remember { mutableStateOf(false) }
     var summaryExpanded by remember(game.id) { mutableStateOf(false) }
     var selectedCharacterForDetail by remember { mutableStateOf<CharacterRoute?>(null) }
+    var inspectingScreenshotIndex by remember(game.id) { mutableStateOf<Int?>(null) }
     var isDeleting by remember(game.id) { mutableStateOf(false) }
 
     var reviewDraft by remember(game.id) { mutableStateOf(game.review) }
@@ -147,10 +162,37 @@ fun GameDetailScreen(
         }
     }
 
+    val hasEnglishBio = remember(game.characters, game.summary) {
+        fun looksEnglish(t: String): Boolean {
+            if (t.length < 16) return false
+            val han = t.count { it.code in 0x4E00..0x9FFF }
+            val latin = t.count { it in 'A'..'Z' || it in 'a'..'z' }
+            return latin >= 12 && han * 2 < latin
+        }
+        looksEnglish(game.summary) || game.characters.any { looksEnglish(it.description) }
+    }
+
     val missingAnyArtwork = game.coverUrl.isBlank() ||
+        game.screenshots.isEmpty() ||
+        game.isAdult == null ||
+        game.summary.isBlank() ||
         game.tags.isEmpty() ||
         game.characters.size <= 4 ||
-        game.characters.any { it.avatarUrl.isBlank() }
+        game.characters.any { it.avatarUrl.isBlank() } ||
+        hasEnglishBio
+
+    val sortedCharacters = remember(game.characters) {
+        GameDomainLogic.sortCharactersByCategory(game.characters)
+    }
+    val routeCharactersList = remember(sortedCharacters) {
+        sortedCharacters.filter { it.effectiveCategory == CharacterCategory.ROUTE }
+    }
+    val protagonistList = remember(sortedCharacters) {
+        sortedCharacters.filter { it.effectiveCategory == CharacterCategory.PROTAGONIST }
+    }
+    val nonRouteList = remember(sortedCharacters) {
+        sortedCharacters.filter { it.effectiveCategory == CharacterCategory.NON_ROUTE }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -289,16 +331,37 @@ fun GameDetailScreen(
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        text = game.sourceName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            text = game.sourceName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    game.isAdult?.let { adult ->
+                                        val badgeColor = if (adult) GoogleRed else GoogleGreen
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = badgeColor.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f))
+                                        ) {
+                                            Text(
+                                                text = if (adult) "18+" else "全年龄",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = badgeColor,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -319,29 +382,8 @@ fun GameDetailScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (isEnrichingArtwork) "正在联网同步补全中..." else "一键联网补全全部角色、标签与立绘",
+                                    text = if (isEnrichingArtwork) "正在联网同步补全中..." else "一键联网补全中文简介、画面、分级与角色",
                                     style = MaterialTheme.typography.labelMedium
-                                )
-                            }
-                        }
-
-                        if (game.summary.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = game.summary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = if (summaryExpanded) Int.MAX_VALUE else 4,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (game.summary.length > 90) {
-                                Text(
-                                    text = if (summaryExpanded) "收起简介" else "展开全文",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .padding(top = 4.dp)
-                                        .clickable { summaryExpanded = !summaryExpanded }
                                 )
                             }
                         }
@@ -364,6 +406,131 @@ fun GameDetailScreen(
                                 label = { Text("+ 标签", fontSize = 11.sp) },
                                 shape = RoundedCornerShape(8.dp)
                             )
+                        }
+                    }
+                }
+            }
+
+            // 1.5 Dedicated Game Summary Card
+            item {
+                OutlinedCard(
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Outlined.Description,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "游戏简介",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        if (game.summary.isNotBlank()) {
+                            Text(
+                                text = game.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = if (summaryExpanded) Int.MAX_VALUE else 5,
+                                overflow = TextOverflow.Ellipsis,
+                                lineHeight = 20.sp
+                            )
+                            if (game.summary.length > 100) {
+                                Text(
+                                    text = if (summaryExpanded) "收起简介" else "展开全文",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .padding(top = 6.dp)
+                                        .clickable { summaryExpanded = !summaryExpanded }
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "暂无游戏简介，点击上方「一键联网补全」自动获取中文简介，或在编辑页面手动填写。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1.6 Game Screenshots Gallery Card
+            if (game.screenshots.isNotEmpty()) {
+                item {
+                    OutlinedCard(
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Collections,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "游戏画面（${game.screenshots.size} 张）",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Text(
+                                    text = "点击查看大图",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                itemsIndexed(game.screenshots) { idx, shotUrl ->
+                                    Box(
+                                        modifier = Modifier
+                                            .width(224.dp)
+                                            .height(126.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .border(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outlineVariant,
+                                                RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable { inspectingScreenshotIndex = idx },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        GalLogImage(
+                                            urlOrPath = shotUrl,
+                                            contentDescription = "${game.title} 游戏画面 ${idx + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            Text(
+                                                text = "画面加载失败",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -470,12 +637,12 @@ fun GameDetailScreen(
                         ) {
                             Column {
                                 Text(
-                                    text = "角色立绘与剧情线进度（共 ${game.characters.size} 位角色）",
+                                    text = "角色立绘与剧情线进度（共 ${game.characters.size} 位）",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "已通 ${game.clearedRouteCount} / ${game.characters.size} 条线 · 推进中 ${game.inProgressRouteCount} 条",
+                                    text = "可推线 ${game.clearedRouteCount} / ${game.routeCharacters.size} 已通 · 推进中 ${game.inProgressRouteCount} 条",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -500,7 +667,7 @@ fun GameDetailScreen(
                 }
             }
 
-            if (game.characters.isEmpty()) {
+            if (sortedCharacters.isEmpty()) {
                 item {
                     OutlinedCard(
                         shape = RoundedCornerShape(16.dp),
@@ -519,13 +686,63 @@ fun GameDetailScreen(
                     }
                 }
             } else {
-                items(game.characters, key = { it.id }) { character ->
-                    CharacterRouteCard(
-                        character = character,
-                        onStatusChange = { newStatus -> onUpdateRouteStatus(character.id, newStatus) },
-                        onToggleFavorite = { onToggleFavorite(character.id) },
-                        onInspect = { selectedCharacterForDetail = character }
-                    )
+                // Tier 1: Playable route characters (可推角色 - 排最前)
+                if (routeCharactersList.isNotEmpty()) {
+                    item {
+                        CharacterGroupHeader(
+                            title = "可推角色 · 含个人剧情线",
+                            count = routeCharactersList.size,
+                            accentColor = GoogleBlue
+                        )
+                    }
+                    items(routeCharactersList, key = { it.id }) { character ->
+                        CharacterRouteCard(
+                            character = character,
+                            onStatusChange = { newStatus -> onUpdateRouteStatus(character.id, newStatus) },
+                            onToggleFavorite = { onToggleFavorite(character.id) },
+                            onInspect = { selectedCharacterForDetail = character }
+                        )
+                    }
+                }
+
+                // Tier 2: Protagonist / Player (主人公 - 排在不可推角色前)
+                if (protagonistList.isNotEmpty()) {
+                    item {
+                        CharacterGroupHeader(
+                            title = "主人公（玩家）",
+                            count = protagonistList.size,
+                            accentColor = GoogleAmber
+                        )
+                    }
+                    items(protagonistList, key = { it.id }) { character ->
+                        CharacterInfoCard(
+                            character = character,
+                            badgeText = "主人公（玩家）",
+                            badgeColor = GoogleAmber,
+                            onToggleFavorite = { onToggleFavorite(character.id) },
+                            onInspect = { selectedCharacterForDetail = character }
+                        )
+                    }
+                }
+
+                // Tier 3: Non-route characters (无个人线不可推角色 - 排在最后)
+                if (nonRouteList.isNotEmpty()) {
+                    item {
+                        CharacterGroupHeader(
+                            title = "无个人线 · 不可推角色",
+                            count = nonRouteList.size,
+                            accentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    items(nonRouteList, key = { it.id }) { character ->
+                        CharacterInfoCard(
+                            character = character,
+                            badgeText = "无个人线",
+                            badgeColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            onToggleFavorite = { onToggleFavorite(character.id) },
+                            onInspect = { selectedCharacterForDetail = character }
+                        )
+                    }
                 }
             }
 
@@ -655,6 +872,7 @@ fun GameDetailScreen(
         var cName by remember { mutableStateOf("") }
         var cCv by remember { mutableStateOf("") }
         var cRole by remember { mutableStateOf("女主角") }
+        var cCategory by remember { mutableStateOf(CharacterCategory.ROUTE) }
         var cDesc by remember { mutableStateOf("") }
         var cAvatar by remember { mutableStateOf("") }
         val pickCharImgLauncher = rememberLauncherForActivityResult(
@@ -677,8 +895,26 @@ fun GameDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(value = cName, onValueChange = { cName = it }, label = { Text("角色名 / 路线名 *") }, singleLine = true)
+                    Text("角色分类", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CharacterCategory.entries.forEach { cat ->
+                            FilterChip(
+                                selected = cCategory == cat,
+                                onClick = {
+                                    cCategory = cat
+                                    cRole = when (cat) {
+                                        CharacterCategory.ROUTE -> "女主角"
+                                        CharacterCategory.PROTAGONIST -> "主人公（玩家）"
+                                        CharacterCategory.NON_ROUTE -> "无个人线 / 配角"
+                                    }
+                                },
+                                label = { Text(cat.label, fontSize = 11.sp) },
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                        }
+                    }
                     OutlinedTextField(value = cCv, onValueChange = { cCv = it }, label = { Text("CV 声优（选填）") }, singleLine = true)
-                    OutlinedTextField(value = cRole, onValueChange = { cRole = it }, label = { Text("定位（如：女主角 / True End）") }, singleLine = true)
+                    OutlinedTextField(value = cRole, onValueChange = { cRole = it }, label = { Text("定位（如：女主角 / 配角）") }, singleLine = true)
                     OutlinedTextField(value = cAvatar, onValueChange = { cAvatar = it }, label = { Text("立绘图片 URL（选填）") }, singleLine = true)
                     OutlinedButton(
                         onClick = { pickCharImgLauncher.launch("image/*") },
@@ -695,7 +931,7 @@ fun GameDetailScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onAddCustomCharacter(cName, cCv, cRole, cDesc, cAvatar)
+                        onAddCustomCharacter(cName, cCv, cRole, cDesc, cAvatar, cCategory)
                         showAddCharDialog = false
                     },
                     enabled = cName.isNotBlank()
@@ -705,6 +941,85 @@ fun GameDetailScreen(
                 TextButton(onClick = { showAddCharDialog = false }) { Text("取消") }
             }
         )
+    }
+
+    // Full-screen Screenshot Lightbox Dialog
+    inspectingScreenshotIndex?.let { startIdx ->
+        val shots = game.screenshots
+        if (shots.isNotEmpty()) {
+            var currentIdx by remember(startIdx, shots) { mutableStateOf(startIdx.coerceIn(0, shots.lastIndex)) }
+            Dialog(
+                onDismissRequest = { inspectingScreenshotIndex = null },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.92f))
+                        .clickable { inspectingScreenshotIndex = null }
+                ) {
+                    GalLogImage(
+                        urlOrPath = shots[currentIdx],
+                        contentDescription = "${game.title} 画面 ${currentIdx + 1}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 64.dp)
+                    ) {
+                        Text("图片加载失败", color = Color.White)
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 16.dp, vertical = 20.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.White.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "游戏画面 ${currentIdx + 1} / ${shots.size}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                        IconButton(onClick = { inspectingScreenshotIndex = null }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                        }
+                    }
+
+                    if (shots.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 28.dp, start = 24.dp, end = 24.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            FilledTonalButton(
+                                onClick = { currentIdx = if (currentIdx > 0) currentIdx - 1 else shots.lastIndex },
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = null)
+                                Text("上一张")
+                            }
+                            FilledTonalButton(
+                                onClick = { currentIdx = if (currentIdx < shots.lastIndex) currentIdx + 1 else 0 },
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Text("下一张")
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     selectedCharacterForDetail?.let { ch ->
@@ -781,7 +1096,11 @@ fun GameDetailScreen(
                     }
 
                     if (latest.description.isNotBlank()) {
-                        Text(latest.description, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = latest.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            lineHeight = 19.sp
+                        )
                     }
                     if (latest.clearedDate.isNotBlank()) {
                         Text(
@@ -789,6 +1108,22 @@ fun GameDetailScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = GoogleGreen
                         )
+                    }
+
+                    Text(
+                        text = "剧情线分类（可手动调整归属）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CharacterCategory.entries.forEach { cat ->
+                            FilterChip(
+                                selected = latest.effectiveCategory == cat,
+                                onClick = { onUpdateCharacterCategory(latest.id, cat) },
+                                label = { Text(cat.label, fontSize = 11.sp) },
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                        }
                     }
 
                     OutlinedTextField(
@@ -942,7 +1277,17 @@ private fun CharacterRouteCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (character.avatarUrl.isNotBlank()) {
+                    if (character.description.isNotBlank()) {
+                        Text(
+                            text = character.description,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 15.sp,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    } else if (character.avatarUrl.isNotBlank()) {
                         Text(
                             text = "点击查看立绘与攻略备注",
                             fontSize = 10.sp,
@@ -999,6 +1344,150 @@ private fun CharacterRouteCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 12.dp, top = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CharacterGroupHeader(
+    title: String,
+    count: Int,
+    accentColor: Color
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(accentColor)
+        )
+        Text(
+            text = "$title ($count)",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun CharacterInfoCard(
+    character: CharacterRoute,
+    badgeText: String,
+    badgeColor: Color,
+    onToggleFavorite: () -> Unit,
+    onInspect: () -> Unit
+) {
+    OutlinedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onInspect),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(48.dp)
+                    .height(64.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                GalLogImage(
+                    urlOrPath = character.avatarUrl,
+                    contentDescription = character.name,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Text(
+                        text = character.name.take(1),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = character.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = badgeColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = badgeText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (character.originalName.isNotBlank()) {
+                    Text(
+                        text = character.originalName,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (character.cv.isNotBlank()) {
+                    Text(
+                        text = "CV: ${character.cv}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (character.description.isNotBlank()) {
+                    Text(
+                        text = character.description,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+
+            IconButton(onClick = onToggleFavorite) {
+                Icon(
+                    imageVector = if (character.isFavorite) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = "喜爱角色",
+                    tint = if (character.isFavorite) GoogleRed else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

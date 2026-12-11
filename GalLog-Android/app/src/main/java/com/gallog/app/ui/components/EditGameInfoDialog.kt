@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
+import com.gallog.app.ui.theme.GoogleGreen
+import com.gallog.app.ui.theme.GoogleRed
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -63,6 +65,7 @@ fun EditGameInfoDialog(
     var brand by remember(game.id) { mutableStateOf(game.brand) }
     var releaseDate by remember(game.id) { mutableStateOf(game.releaseDate) }
     var status by remember(game.id) { mutableStateOf(game.status) }
+    var isAdult by remember(game.id) { mutableStateOf(game.isAdult) }
     var ratingText by remember(game.id) {
         mutableStateOf(if (game.rating > 0f) String.format(Locale.US, "%.1f", game.rating) else "")
     }
@@ -149,6 +152,37 @@ fun EditGameInfoDialog(
                                 selected = selected,
                                 borderColor = MaterialTheme.colorScheme.outlineVariant,
                                 selectedBorderColor = stColor.copy(alpha = 0.4f)
+                            )
+                        )
+                    }
+                }
+
+                Text(
+                    text = "年龄分级",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        Triple(null, "未标注", MaterialTheme.colorScheme.primary),
+                        Triple(false, "全年龄", GoogleGreen),
+                        Triple(true, "18+", GoogleRed)
+                    ).forEach { (value, label, accent) ->
+                        val selected = isAdult == value
+                        FilterChip(
+                            selected = selected,
+                            onClick = { isAdult = value },
+                            label = { Text(label, fontSize = 12.sp) },
+                            shape = RoundedCornerShape(8.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent.copy(alpha = 0.16f),
+                                selectedLabelColor = accent
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                selectedBorderColor = accent.copy(alpha = 0.4f)
                             )
                         )
                     }
@@ -248,6 +282,7 @@ fun EditGameInfoDialog(
                             brand = brand.trim(),
                             releaseDate = releaseDate.trim(),
                             status = status,
+                            isAdult = isAdult,
                             rating = parsedRating,
                             playHours = parsedHours,
                             tags = parsedTags,

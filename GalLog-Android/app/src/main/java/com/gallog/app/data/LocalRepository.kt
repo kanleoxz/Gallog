@@ -75,12 +75,27 @@ class LocalRepository(private val storageDir: File) {
                     game.coverUrl
                 }
 
-                val refCharAvatars = ref.characters.associate { it.name to it.avatarUrl }
+                val refCharsByName = ref.characters.associateBy { it.name }
                 var newChars = game.characters.map { ch ->
-                    val refAvatar = refCharAvatars[ch.name]
-                    if (ch.avatarUrl.isBlank() && !refAvatar.isNullOrBlank()) {
-                        changed = true
-                        ch.copy(avatarUrl = refAvatar)
+                    val refCh = refCharsByName[ch.name]
+                    if (refCh != null) {
+                        val updatedAvatar = if (ch.avatarUrl.isBlank() && refCh.avatarUrl.isNotBlank()) {
+                            changed = true
+                            refCh.avatarUrl
+                        } else {
+                            ch.avatarUrl
+                        }
+                        val updatedCategory = if (ch.category == null && refCh.category != null) {
+                            changed = true
+                            refCh.category
+                        } else {
+                            ch.category
+                        }
+                        if (updatedAvatar != ch.avatarUrl || updatedCategory != ch.category) {
+                            ch.copy(avatarUrl = updatedAvatar, category = updatedCategory)
+                        } else {
+                            ch
+                        }
                     } else {
                         ch
                     }
@@ -100,8 +115,36 @@ class LocalRepository(private val storageDir: File) {
                     }
                 }
 
-                if (newCover != game.coverUrl || newChars != game.characters) {
-                    game.copy(coverUrl = newCover, characters = newChars)
+                val sortedChars = GameDomainLogic.sortCharactersByCategory(newChars)
+                if (sortedChars != newChars) {
+                    changed = true
+                    newChars = sortedChars
+                }
+
+                val newShots = if (game.screenshots.isEmpty() && ref.screenshots.isNotEmpty()) {
+                    changed = true
+                    ref.screenshots
+                } else {
+                    game.screenshots
+                }
+                val newIsAdult = if (game.isAdult == null && ref.isAdult != null) {
+                    changed = true
+                    ref.isAdult
+                } else {
+                    game.isAdult
+                }
+
+                if (newCover != game.coverUrl ||
+                    newChars != game.characters ||
+                    newShots != game.screenshots ||
+                    newIsAdult != game.isAdult
+                ) {
+                    game.copy(
+                        coverUrl = newCover,
+                        screenshots = newShots,
+                        isAdult = newIsAdult,
+                        characters = newChars
+                    )
                 } else {
                     game
                 }
@@ -189,6 +232,13 @@ class LocalRepository(private val storageDir: File) {
                 title = "苍之彼方的四重奏",
                 originalTitle = "蒼の彼方のフォーリズム / Aokana - Four Rhythms Across the Blue",
                 coverUrl = "https://t.vndb.org/cv/55/79855.jpg",
+                screenshots = listOf(
+                    "https://t.vndb.org/sf/18/149418.jpg",
+                    "https://t.vndb.org/sf/19/149419.jpg",
+                    "https://t.vndb.org/sf/20/149420.jpg",
+                    "https://t.vndb.org/sf/21/149421.jpg"
+                ),
+                isAdult = true,
                 brand = "sprite",
                 releaseDate = "2014-11-28",
                 summary = "在人类可以自由翱翔于天空的群岛世界，少年日向晶也与少女们围绕天空竞技「Flying Circus」展开的热血与青春物语。",
@@ -379,6 +429,13 @@ class LocalRepository(private val storageDir: File) {
                 title = "千恋*万花",
                 originalTitle = "千恋＊万花 / Senren * Banka",
                 coverUrl = "https://t.vndb.org/cv/46/80746.jpg",
+                screenshots = listOf(
+                    "https://t.vndb.org/sf/39/96739.jpg",
+                    "https://t.vndb.org/sf/40/96740.jpg",
+                    "https://t.vndb.org/sf/42/96742.jpg",
+                    "https://t.vndb.org/sf/45/96745.jpg"
+                ),
+                isAdult = true,
                 brand = "Yuzusoft (柚子社)",
                 releaseDate = "2016-07-29",
                 summary = "在深山温泉乡「穗织」，主人公有地将臣因拔出神刀「丛雨丸」而被迫迎娶巫女朝武芳乃，由此展开的奇幻恋爱日常。",
@@ -509,6 +566,13 @@ class LocalRepository(private val storageDir: File) {
                 title = "Summer Pockets REFLECTION BLUE",
                 originalTitle = "Summer Pockets REFLECTION BLUE",
                 coverUrl = "https://t.vndb.org/cv/08/75908.jpg",
+                screenshots = listOf(
+                    "https://t.vndb.org/sf/76/111676.jpg",
+                    "https://t.vndb.org/sf/77/111677.jpg",
+                    "https://t.vndb.org/sf/54/127754.jpg",
+                    "https://t.vndb.org/sf/55/127755.jpg"
+                ),
+                isAdult = false,
                 brand = "Key",
                 releaseDate = "2020-06-26",
                 summary = "在濑户内海的离岛「鸟白岛」，为了整理祖母遗物而来的鹰原羽依里，度过了一个永生难忘的盛夏。",

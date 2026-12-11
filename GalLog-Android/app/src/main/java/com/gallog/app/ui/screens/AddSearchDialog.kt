@@ -62,6 +62,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.gallog.app.data.DataSourceMode
 import com.gallog.app.data.SearchCandidate
 import com.gallog.app.ui.components.GalLogImage
+import com.gallog.app.ui.theme.GoogleGreen
+import com.gallog.app.ui.theme.GoogleRed
 import com.gallog.app.ui.viewmodel.GalLogUiState
 
 @Composable
@@ -380,6 +382,21 @@ private fun CandidateRow(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
+                    }
+                    candidate.isAdult?.let { adult ->
+                        val badgeColor = if (adult) GoogleRed else GoogleGreen
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = badgeColor.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = if (adult) "18+" else "全年龄",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = badgeColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                     Text(
                         text = candidate.subtitle,

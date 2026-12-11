@@ -17,6 +17,23 @@ data class RecommendationPosterOptions(
 object GameDomainLogic {
 
     /**
+     * Sorts characters in canonical display order:
+     * 1. Playable route heroines ([CharacterCategory.ROUTE])
+     * 2. Protagonist / Player ([CharacterCategory.PROTAGONIST])
+     * 3. Non-route supporting / cameo characters ([CharacterCategory.NON_ROUTE])
+     * Preserves relative order within each group.
+     */
+    fun sortCharactersByCategory(characters: List<CharacterRoute>): List<CharacterRoute> {
+        return characters
+            .withIndex()
+            .sortedWith(
+                compareBy<IndexedValue<CharacterRoute>> { it.value.effectiveCategory.sortOrder }
+                    .thenBy { it.index }
+            )
+            .map { it.value }
+    }
+
+    /**
      * Updates a character's route status and derives the updated game status and finish date.
      * Returns the updated [GameEntry] along with whether this update newly achieved [GameStatus.ALL_CLEAR].
      */
@@ -36,7 +53,8 @@ object GameDomainLogic {
                 ch
             }
         }
-        val allCleared = updatedChars.isNotEmpty() && updatedChars.all { it.status == RouteStatus.CLEARED }
+        val tracked = updatedChars.filter { it.hasPersonalRoute }.ifEmpty { updatedChars }
+        val allCleared = tracked.isNotEmpty() && tracked.all { it.status == RouteStatus.CLEARED }
         val newGameStatus = when {
             allCleared -> GameStatus.ALL_CLEAR
             game.status == GameStatus.ALL_CLEAR -> GameStatus.PLAYING
@@ -56,25 +74,30 @@ object GameDomainLogic {
     }
 
     /**
-     * Appends a new character route to a game, downgrading [GameStatus.ALL_CLEAR] to [GameStatus.PLAYING]
-     * since the newly added route starts as [RouteStatus.NOT_STARTED].
+     * Appends a new character route to a game (keeping canonical category order), downgrading
+     * [GameStatus.ALL_CLEAR] to [GameStatus.PLAYING] only if the newly added character has a personal route
+     * that is not yet cleared.
      */
     fun applyAddCharacter(game: GameEntry, newChar: CharacterRoute): GameEntry {
-        val updatedStatus = if (game.status == GameStatus.ALL_CLEAR && newChar.status != RouteStatus.CLEARED) {
+        val updatedStatus = if (
+            game.status == GameStatus.ALL_CLEAR &&
+            newChar.hasPersonalRoute &&
+            newChar.status != RouteStatus.CLEARED
+        ) {
             GameStatus.PLAYING
         } else {
             game.status
         }
         return game.copy(
-            characters = game.characters + newChar,
+            characters = sortCharactersByCategory(game.characters + newChar),
             status = updatedStatus
         )
     }
 
     /**
-     * Removes a character route and recalculates [GameStatus.ALL_CLEAR]:
-     * - If no characters remain and status was [GameStatus.ALL_CLEAR], downgrades to [GameStatus.PLAYING].
-     * - If remaining characters are non-empty and all cleared, upgrades to [GameStatus.ALL_CLEAR].
+     * Removes a character route and recalculates [GameStatus.ALL_CLEAR] against remaining playable routes:
+     * - If no tracked routes remain and status was [GameStatus.ALL_CLEAR], downgrades to [GameStatus.PLAYING].
+     * - If remaining tracked routes are non-empty and all cleared, upgrades to [GameStatus.ALL_CLEAR].
      */
     fun applyRemoveCharacter(
         game: GameEntry,
@@ -82,9 +105,10 @@ object GameDomainLogic {
         today: String
     ): Pair<GameEntry, Boolean> {
         val remaining = game.characters.filterNot { it.id == characterId }
-        val allCleared = remaining.isNotEmpty() && remaining.all { it.status == RouteStatus.CLEARED }
+        val tracked = remaining.filter { it.hasPersonalRoute }.ifEmpty { remaining }
+        val allCleared = tracked.isNotEmpty() && tracked.all { it.status == RouteStatus.CLEARED }
         val newStatus = when {
-            remaining.isEmpty() && game.status == GameStatus.ALL_CLEAR -> GameStatus.PLAYING
+            tracked.isEmpty() && game.status == GameStatus.ALL_CLEAR -> GameStatus.PLAYING
             allCleared -> GameStatus.ALL_CLEAR
             else -> game.status
         }
@@ -95,6 +119,45 @@ object GameDomainLogic {
             status = newStatus,
             finishDate = newFinishDate
         ) to justAchievedAllClear
+    }
+
+    /**
+     * Updates a character's category (Route / Protagonist / Non-Route), re-sorts the cast,
+     * and recalculates [GameStatus.ALL_CLEAR].
+     */
+    fun applyUpdateCharacterCategory(
+        game: GameEntry,
+        characterId: String,
+        newCategory: CharacterCategory,
+        today: String
+    ): Pair<GameEntry, Boolean> {
+        val updated = game.characters.map { ch ->
+            if (ch.id == characterId) {
+                val updatedRole = when (newCategory) {
+                    CharacterCategory.ROUTE -> if (ch.effectiveCategory != CharacterCategory.ROUTE) "可推角色" else ch.role
+                    CharacterCategory.PROTAGONIST -> "主人公（玩家）"
+                    CharacterCategory.NON_ROUTE -> if (ch.effectiveCategory != CharacterCategory.NON_ROUTE) "无个人线" else ch.role
+                }
+                ch.copy(category = newCategory, role = updatedRole)
+            } else {
+                ch
+            }
+        }
+        val sorted = sortCharactersByCategory(updated)
+        val tracked = sorted.filter { it.hasPersonalRoute }.ifEmpty { sorted }
+        val allCleared = tracked.isNotEmpty() && tracked.all { it.status == RouteStatus.CLEARED }
+        val newStatus = when {
+            allCleared -> GameStatus.ALL_CLEAR
+            game.status == GameStatus.ALL_CLEAR && !allCleared -> GameStatus.PLAYING
+            else -> game.status
+        }
+        val newFinishDate = if (allCleared && game.finishDate.isBlank()) today else game.finishDate
+        val justAllClear = allCleared && game.status != GameStatus.ALL_CLEAR
+        return game.copy(
+            characters = sorted,
+            status = newStatus,
+            finishDate = newFinishDate
+        ) to justAllClear
     }
 
     /**

@@ -120,8 +120,9 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                 onToggleFavorite = { charId -> vm.toggleCharacterFavorite(activeGame.id, charId) },
                 onUpdateCharacterNote = { charId, note -> vm.updateCharacterNote(activeGame.id, charId, note) },
                 onUpdateCharacterAvatar = { charId, avatar -> vm.updateCharacterAvatar(activeGame.id, charId, avatar) },
-                onAddCustomCharacter = { name, cv, role, desc, avatar ->
-                    vm.addCustomCharacter(activeGame.id, name, cv, role, desc, avatar)
+                onUpdateCharacterCategory = { charId, cat -> vm.updateCharacterCategory(activeGame.id, charId, cat) },
+                onAddCustomCharacter = { name, cv, role, desc, avatar, category ->
+                    vm.addCustomCharacter(activeGame.id, name, cv, role, desc, avatar, category)
                 },
                 onRemoveCharacter = { charId -> vm.removeCharacter(activeGame.id, charId) }
             )

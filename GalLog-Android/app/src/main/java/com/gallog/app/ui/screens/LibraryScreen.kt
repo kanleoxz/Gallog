@@ -1106,15 +1106,37 @@ private fun GameLibraryCard(
                     val meta = listOf(game.brand, game.releaseDate)
                         .filter { it.isNotBlank() }
                         .joinToString(" · ")
-                    if (meta.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = meta,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (meta.isNotBlank() || game.isAdult != null) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            game.isAdult?.let { adult ->
+                                val badgeColor = if (adult) GoogleRed else GoogleGreen
+                                Surface(
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = badgeColor.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = if (adult) "18+" else "全年龄",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = badgeColor,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
 
                     if (activeRoutes.isNotEmpty()) {
@@ -1148,7 +1170,7 @@ private fun GameLibraryCard(
                             text = if (game.characters.isEmpty()) {
                                 "未添加角色线"
                             } else {
-                                "角色线 ${game.clearedRouteCount}/${game.characters.size}"
+                                "可推线 ${game.clearedRouteCount}/${game.routeCharacters.size}"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
