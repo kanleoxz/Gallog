@@ -107,10 +107,10 @@ fun DashboardScreen(
         "9.5+" to ratedGames.count { it.rating >= 9.5f }
     )
 
-    val avgStory = if (games.isEmpty()) 0f else games.map { it.dimensions.story }.average().toFloat()
-    val avgArt = if (games.isEmpty()) 0f else games.map { it.dimensions.art }.average().toFloat()
-    val avgMusic = if (games.isEmpty()) 0f else games.map { it.dimensions.music }.average().toFloat()
-    val avgChar = if (games.isEmpty()) 0f else games.map { it.dimensions.character }.average().toFloat()
+    val avgStory = if (ratedGames.isEmpty()) 0f else ratedGames.map { it.dimensions.story }.average().toFloat()
+    val avgArt = if (ratedGames.isEmpty()) 0f else ratedGames.map { it.dimensions.art }.average().toFloat()
+    val avgMusic = if (ratedGames.isEmpty()) 0f else ratedGames.map { it.dimensions.music }.average().toFloat()
+    val avgChar = if (ratedGames.isEmpty()) 0f else ratedGames.map { it.dimensions.character }.average().toFloat()
 
     val monthlyPoints = buildLast6MonthsTrend(games)
 

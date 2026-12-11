@@ -14,6 +14,7 @@ import com.gallog.app.data.LocalRepository
 import com.gallog.app.data.RouteStatus
 import com.gallog.app.data.ScraperService
 import com.gallog.app.data.SearchCandidate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -116,6 +117,11 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private fun sanitizeTagFilter(games: List<GameEntry>, currentTag: String?): String? {
+        if (currentTag == null) return null
+        return if (games.any { currentTag in it.tags }) currentTag else null
+    }
+
     fun consumeToast() {
         _uiState.update { it.copy(toastMessage = null) }
     }
@@ -208,6 +214,8 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 onAdded(entry.id)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(onlineStatusMessage = "抓取详情失败：${e.message?.take(40) ?: "请重试"}")
@@ -222,7 +230,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         val entry = GameEntry(
             title = title.trim(),
             brand = brand.trim(),
-            tags = tags,
+            tags = tags.distinct(),
             startDate = repository.todayString(),
             sourceName = "手动录入",
             updatedAt = System.currentTimeMillis()
@@ -242,6 +250,25 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 listOf(updatedEntry) + state.games
             }
             persist(newGames, state.settings)
+            state.copy(
+                games = newGames,
+                selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter)
+            )
+        }
+    }
+
+    /**
+     * Updates an existing game's review atomically without re-inserting if the game was already deleted.
+     */
+    fun updateGameReview(gameId: String, review: String) {
+        _uiState.update { state ->
+            val target = state.games.find { it.id == gameId } ?: return@update state
+            if (target.review == review) return@update state
+            val now = System.currentTimeMillis()
+            val newGames = state.games.map { g ->
+                if (g.id == gameId) g.copy(review = review, updatedAt = now) else g
+            }
+            persist(newGames, state.settings)
             state.copy(games = newGames)
         }
     }
@@ -250,43 +277,61 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { state ->
             val newGames = state.games.filterNot { it.id == gameId }
             persist(newGames, state.settings)
-            state.copy(games = newGames, toastMessage = "已删除该游戏记录")
+            state.copy(
+                games = newGames,
+                selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter),
+                toastMessage = "已删除该游戏记录"
+            )
         }
     }
 
     fun updateRouteStatus(gameId: String, characterId: String, newStatus: RouteStatus) {
-        val game = getGameById(gameId) ?: return
         val today = repository.todayString()
-        val (updatedGame, justAllClear) = GameDomainLogic.applyRouteStatusUpdate(
-            game = game,
-            characterId = characterId,
-            newStatus = newStatus,
-            today = today
-        )
-        addOrUpdateGame(updatedGame)
-        if (justAllClear) {
-            showToast("恭喜！《${game.title}》全线制霸达成！")
+        _uiState.update { state ->
+            val game = state.games.find { it.id == gameId } ?: return@update state
+            val (updatedGame, justAllClear) = GameDomainLogic.applyRouteStatusUpdate(
+                game = game,
+                characterId = characterId,
+                newStatus = newStatus,
+                today = today
+            )
+            val stamped = updatedGame.copy(updatedAt = System.currentTimeMillis())
+            val newGames = state.games.map { if (it.id == gameId) stamped else it }
+            persist(newGames, state.settings)
+            state.copy(
+                games = newGames,
+                toastMessage = if (justAllClear) "恭喜！《${game.title}》全线制霸达成！" else state.toastMessage
+            )
         }
     }
 
     fun toggleCharacterFavorite(gameId: String, characterId: String) {
-        val game = getGameById(gameId) ?: return
-        val updatedChars = game.characters.map { ch ->
-            if (ch.id == characterId) ch.copy(isFavorite = !ch.isFavorite) else ch
+        _uiState.update { state ->
+            val game = state.games.find { it.id == gameId } ?: return@update state
+            val updatedChars = game.characters.map { ch ->
+                if (ch.id == characterId) ch.copy(isFavorite = !ch.isFavorite) else ch
+            }
+            val stamped = game.copy(characters = updatedChars, updatedAt = System.currentTimeMillis())
+            val newGames = state.games.map { if (it.id == gameId) stamped else it }
+            persist(newGames, state.settings)
+            state.copy(games = newGames)
         }
-        addOrUpdateGame(game.copy(characters = updatedChars))
     }
 
     fun updateCharacterNote(gameId: String, characterId: String, note: String) {
-        val game = getGameById(gameId) ?: return
-        val updatedChars = game.characters.map { ch ->
-            if (ch.id == characterId) ch.copy(note = note) else ch
+        _uiState.update { state ->
+            val game = state.games.find { it.id == gameId } ?: return@update state
+            val updatedChars = game.characters.map { ch ->
+                if (ch.id == characterId) ch.copy(note = note) else ch
+            }
+            val stamped = game.copy(characters = updatedChars, updatedAt = System.currentTimeMillis())
+            val newGames = state.games.map { if (it.id == gameId) stamped else it }
+            persist(newGames, state.settings)
+            state.copy(games = newGames)
         }
-        addOrUpdateGame(game.copy(characters = updatedChars))
     }
 
     fun addCustomCharacter(gameId: String, name: String, cv: String, role: String, desc: String) {
-        val game = getGameById(gameId) ?: return
         if (name.isBlank()) return
         val newChar = CharacterRoute(
             name = name.trim(),
@@ -294,13 +339,32 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             role = role.trim().ifBlank { "女主角" },
             description = desc.trim()
         )
-        addOrUpdateGame(GameDomainLogic.applyAddCharacter(game, newChar))
-        showToast("已添加角色「${newChar.name}」")
+        _uiState.update { state ->
+            val game = state.games.find { it.id == gameId } ?: return@update state
+            val updatedGame = GameDomainLogic.applyAddCharacter(game, newChar)
+                .copy(updatedAt = System.currentTimeMillis())
+            val newGames = state.games.map { if (it.id == gameId) updatedGame else it }
+            persist(newGames, state.settings)
+            state.copy(
+                games = newGames,
+                toastMessage = "已添加角色「${newChar.name}」"
+            )
+        }
     }
 
     fun removeCharacter(gameId: String, characterId: String) {
-        val game = getGameById(gameId) ?: return
-        addOrUpdateGame(game.copy(characters = game.characters.filterNot { it.id == characterId }))
+        val today = repository.todayString()
+        _uiState.update { state ->
+            val game = state.games.find { it.id == gameId } ?: return@update state
+            val (updatedGame, justAllClear) = GameDomainLogic.applyRemoveCharacter(game, characterId, today)
+            val stamped = updatedGame.copy(updatedAt = System.currentTimeMillis())
+            val newGames = state.games.map { if (it.id == gameId) stamped else it }
+            persist(newGames, state.settings)
+            state.copy(
+                games = newGames,
+                toastMessage = if (justAllClear) "恭喜！《${game.title}》全线制霸达成！" else state.toastMessage
+            )
+        }
     }
 
     fun updateSettings(newSettings: AppSettings) {
@@ -336,6 +400,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 state.copy(
                     games = finalGames,
                     settings = finalSettings,
+                    selectedTagFilter = sanitizeTagFilter(finalGames, state.selectedTagFilter),
                     toastMessage = if (merge)
                         "合并恢复成功，当前共 ${finalGames.size} 部作品"
                     else
@@ -364,7 +429,11 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
     fun clearAllGames() {
         _uiState.update { state ->
             persist(emptyList(), state.settings)
-            state.copy(games = emptyList(), toastMessage = "已清空游戏库")
+            state.copy(
+                games = emptyList(),
+                selectedTagFilter = null,
+                toastMessage = "已清空游戏库"
+            )
         }
     }
 }

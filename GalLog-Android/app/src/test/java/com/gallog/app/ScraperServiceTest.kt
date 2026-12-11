@@ -145,8 +145,8 @@ class ScraperServiceTest {
                                   "title": "Senren * Banka",
                                   "alttitle": null,
                                   "released": "2016-07-29",
-                                  "description": "[b]Great[/b] visual novel [url=https://vndb.org]link[/url]",
-                                  "image": null,
+                                  "description": "[b]Great[/b] visual novel [spoiler]Secret true villain![/spoiler] [url=https://vndb.org]link[/url]",
+                                  "image": {"url": "//t.vndb.org/cv/cover.jpg"},
                                   "developers": [{"name": "Yuzusoft"}]
                                 }
                               ]
@@ -164,7 +164,7 @@ class ScraperServiceTest {
                                   "id": "c1",
                                   "name": "Murasame",
                                   "original": "ムラサメ",
-                                  "description": "[i]Spirit[/i] of the blade",
+                                  "description": "[i]Spirit[/i] of the blade [SPOILER]Hidden plot twist[/SPOILER]",
                                   "image": null
                                 }
                               ]
@@ -180,10 +180,12 @@ class ScraperServiceTest {
         val searchResp = service.searchGames("Senren", DataSourceMode.VNDB, AppSettings())
         assertEquals(1, searchResp.candidates.size)
         assertEquals("Senren * Banka", searchResp.candidates.first().title)
+        assertEquals("https://t.vndb.org/cv/cover.jpg", searchResp.candidates.first().coverUrl)
 
         val detail = service.fetchFullGameDetails(searchResp.candidates.first(), AppSettings())
         assertEquals("Yuzusoft", detail.brand)
         assertEquals("Great visual novel link", detail.summary)
+        assertTrue(!detail.summary.contains("villain"))
         assertEquals(1, detail.characters.size)
         assertEquals("ムラサメ", detail.characters.first().name)
         assertEquals("Spirit of the blade", detail.characters.first().description)
@@ -283,5 +285,42 @@ class ScraperServiceTest {
         assertEquals("https://bgm.tv/cover.jpg", entry.coverUrl)
         assertEquals(1, entry.characters.size)
         assertEquals("补全女主", entry.characters.first().name)
+    }
+
+    @Test
+    fun fetch2DFanDetail_prioritizesSubjectTitleOverBannerH3AndNormalizesRelativeOgImage() = runTest {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/subjects/77" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        <html>
+                          <head><meta property="og:image" content="/uploads/covers/77.jpg" /></head>
+                          <body>
+                            <aside><h3>站点公告栏</h3></aside>
+                            <div class="subject-header"><h1 class="subject-title">真正的游戏标题</h1></div>
+                            <div class="character-item">
+                              <h4>女主角A</h4>
+                              <img src="//cdn.example.com/charA.jpg" />
+                              <p>CV：花泽香菜</p>
+                            </div>
+                          </body>
+                        </html>
+                        """.trimIndent()
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val entry = service.fetchFullGameDetails(
+            SearchCandidate(externalId = "77", title = "候选名", source = "2DFan", detailUrl = "$baseUrl/subjects/77"),
+            AppSettings(twoDFanDomain = baseUrl)
+        )
+        assertEquals("真正的游戏标题", entry.title)
+        assertEquals("$baseUrl/uploads/covers/77.jpg", entry.coverUrl)
+        assertEquals(1, entry.characters.size)
+        assertEquals("https://cdn.example.com/charA.jpg", entry.characters.first().avatarUrl)
     }
 }

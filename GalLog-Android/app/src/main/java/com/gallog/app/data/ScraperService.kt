@@ -1,5 +1,6 @@
 package com.gallog.app.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -129,6 +130,12 @@ class ScraperService(
 
     // ==================== 2DFan Scraper ====================
 
+    private fun isCloudflareChallenge(html: String): Boolean {
+        return html.contains("cf-browser-verification") ||
+            html.contains("Just a moment...") ||
+            html.contains("_cf_chl_opt")
+    }
+
     private fun search2DFan(query: String, settings: AppSettings): SearchResponse {
         val domain = normalizeDomain(settings.twoDFanDomain)
         val encoded = URLEncoder.encode(query, "UTF-8")
@@ -152,7 +159,7 @@ class ScraperService(
                     return SearchResponse(emptyList(), "HTTP ${resp.code}")
                 }
                 val html = resp.body?.string().orEmpty()
-                if (html.contains("cf-browser-verification") || html.contains("Just a moment...")) {
+                if (isCloudflareChallenge(html)) {
                     return SearchResponse(emptyList(), "触发站点防护验证")
                 }
 
@@ -176,9 +183,7 @@ class ScraperService(
                     if (titleText.isBlank() || !seenIds.add(subjectId)) continue
 
                     val imgEl = card.selectFirst("img")
-                    val cover = imgEl?.let {
-                        it.absUrl("data-src").ifBlank { it.absUrl("src") }
-                    }.orEmpty()
+                    val cover = imgEl?.let { extractImageUrl(it, domain) }.orEmpty()
 
                     val subtitle = card.select("p.tags, span.muted, p.muted, .subject-meta")
                         .text().trim().take(80)
@@ -218,6 +223,8 @@ class ScraperService(
 
                 SearchResponse(results, if (results.isEmpty()) "无匹配条目" else "")
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             SearchResponse(emptyList(), e.message?.take(40) ?: "连接超时")
         }
@@ -228,7 +235,7 @@ class ScraperService(
         val detailUrl = candidate.detailUrl.ifBlank { "$domain/subjects/${candidate.externalId}" }
         var title = candidate.title
         var originalTitle = candidate.originalTitle
-        var coverUrl = candidate.coverUrl
+        var coverUrl = normalizeImageUrl(candidate.coverUrl, domain)
         var brand = ""
         var releaseDate = ""
         var summary = ""
@@ -248,53 +255,62 @@ class ScraperService(
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val html = resp.body?.string().orEmpty()
-                    val doc = Jsoup.parse(html, domain)
+                    if (!isCloudflareChallenge(html)) {
+                        val doc = Jsoup.parse(html, domain)
 
-                    doc.selectFirst("h3, h1.subject-title, .navbar-inner h3")?.text()?.trim()?.let {
-                        if (it.isNotBlank()) title = it
-                    }
+                        val parsedTitle = (doc.selectFirst("h1.subject-title")?.text()?.takeIf { it.isNotBlank() }
+                            ?: doc.selectFirst(".subject-header h1, .subject-header h3")?.text()?.takeIf { it.isNotBlank() }
+                            ?: doc.selectFirst(".navbar-inner h3")?.text()?.takeIf { it.isNotBlank() }
+                            ?: doc.selectFirst("div.span10 h3, .media-body h3, main h3, body > h3")?.text()?.takeIf { it.isNotBlank() })
+                            ?.trim()
+                        if (!parsedTitle.isNullOrBlank()) {
+                            title = parsedTitle
+                        }
 
-                    val ogImg = doc.selectFirst("meta[property=og:image]")?.attr("content").orEmpty()
-                    val coverImg = doc.selectFirst("img.img-polaroid, .subject-cover img, #subject-cover img")
-                        ?.let { it.absUrl("data-src").ifBlank { it.absUrl("src") } }
-                        .orEmpty()
-                    if (coverImg.isNotBlank()) coverUrl = coverImg
-                    else if (ogImg.isNotBlank()) coverUrl = ogImg
+                        val ogImg = doc.selectFirst("meta[property=og:image]")?.let {
+                            normalizeImageUrl(it.attr("content"), domain)
+                        }.orEmpty()
+                        val coverImg = doc.selectFirst("img.img-polaroid, .subject-cover img, #subject-cover img")
+                            ?.let { extractImageUrl(it, domain) }
+                            .orEmpty()
+                        if (coverImg.isNotBlank()) coverUrl = coverImg
+                        else if (ogImg.isNotBlank()) coverUrl = ogImg
 
-                    val metaTextLines = doc.select("p.tags, .control-group, .subject-info p, .subject-info li")
-                        .map { it.text().trim() }
-                    for (line in metaTextLines) {
-                        when {
-                            line.contains("品牌") || line.contains("会社") || line.contains("制作") -> {
-                                if (brand.isBlank()) {
-                                    brand = line.substringAfter("：", line.substringAfter(":", "")).trim()
-                                        .split(" ", "/", "、").firstOrNull().orEmpty()
+                        val metaTextLines = doc.select("p.tags, .control-group, .subject-info p, .subject-info li")
+                            .map { it.text().trim() }
+                        for (line in metaTextLines) {
+                            when {
+                                line.contains("品牌") || line.contains("会社") || line.contains("制作") -> {
+                                    if (brand.isBlank()) {
+                                        brand = line.substringAfter("：", line.substringAfter(":", "")).trim()
+                                            .split(" ", "/", "、").firstOrNull().orEmpty()
+                                    }
                                 }
-                            }
-                            line.contains("发售") || line.contains("发行") -> {
-                                if (releaseDate.isBlank()) {
-                                    val dateRegex = Regex("\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}")
-                                    releaseDate = dateRegex.find(line)?.value?.replace("/", "-")?.replace(".", "-") ?: ""
+                                line.contains("发售") || line.contains("发行") -> {
+                                    if (releaseDate.isBlank()) {
+                                        val dateRegex = Regex("\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}")
+                                        releaseDate = dateRegex.find(line)?.value?.replace("/", "-")?.replace(".", "-") ?: ""
+                                    }
                                 }
-                            }
-                            line.contains("原名") || line.contains("又名") -> {
-                                if (originalTitle.isBlank()) {
-                                    originalTitle = line.substringAfter("：", line.substringAfter(":", "")).trim()
+                                line.contains("原名") || line.contains("又名") -> {
+                                    if (originalTitle.isBlank()) {
+                                        originalTitle = line.substringAfter("：", line.substringAfter(":", "")).trim()
+                                    }
                                 }
                             }
                         }
+
+                        doc.select("a[href*=/tags/], span.label, .subject-tags a").forEach { el ->
+                            val t = el.text().trim()
+                            if (t.length in 1..12 && !tags.contains(t)) tags.add(t)
+                        }
+
+                        summary = doc.selectFirst(".subject-intro, #subject-intro, meta[name=description]")
+                            ?.let { if (it.tagName() == "meta") it.attr("content") else it.text() }
+                            ?.trim().orEmpty()
+
+                        characters.addAll(parse2DFanCharacters(doc, domain))
                     }
-
-                    doc.select("a[href*=/tags/], span.label, .subject-tags a").forEach { el ->
-                        val t = el.text().trim()
-                        if (t.length in 1..12 && !tags.contains(t)) tags.add(t)
-                    }
-
-                    summary = doc.selectFirst(".subject-intro, #subject-intro, meta[name=description]")
-                        ?.let { if (it.tagName() == "meta") it.attr("content") else it.text() }
-                        ?.trim().orEmpty()
-
-                    characters.addAll(parse2DFanCharacters(doc))
                 }
             }
 
@@ -309,11 +325,16 @@ class ScraperService(
                 }
                 client.newCall(charReq.build()).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val charDoc = Jsoup.parse(resp.body?.string().orEmpty(), domain)
-                        characters.addAll(parse2DFanCharacters(charDoc))
+                        val charHtml = resp.body?.string().orEmpty()
+                        if (!isCloudflareChallenge(charHtml)) {
+                            val charDoc = Jsoup.parse(charHtml, domain)
+                            characters.addAll(parse2DFanCharacters(charDoc, domain))
+                        }
                     }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             // Gracefully return whatever partial data was parsed
         }
@@ -332,16 +353,14 @@ class ScraperService(
         )
     }
 
-    private fun parse2DFanCharacters(doc: org.jsoup.nodes.Document): List<CharacterRoute> {
+    private fun parse2DFanCharacters(doc: org.jsoup.nodes.Document, domain: String): List<CharacterRoute> {
         val list = mutableListOf<CharacterRoute>()
         val seen = mutableSetOf<String>()
         val blocks = doc.select(".character-item, .characters li.media, #characters .media, .character-card")
         for (block in blocks) {
             val name = block.selectFirst("h4, h5, .character-name, strong")?.text()?.trim().orEmpty()
             if (name.isBlank() || !seen.add(name)) continue
-            val avatar = block.selectFirst("img")?.let {
-                it.absUrl("data-src").ifBlank { it.absUrl("src") }
-            }.orEmpty()
+            val avatar = block.selectFirst("img")?.let { extractImageUrl(it, domain) }.orEmpty()
             val textAll = block.text()
             val cvMatch = Regex("(?:CV|声优)[：:\\s]*([^\\s,，/]+)").find(textAll)
             val cv = cvMatch?.groupValues?.getOrNull(1).orEmpty()
@@ -395,9 +414,10 @@ class ScraperService(
                     val displayTitle = nameCn.ifBlank { name }
                     if (displayTitle.isBlank()) return@mapNotNull null
                     val imagesObj = obj["images"].asObjectOrNull()
-                    val cover = imagesObj?.get("large").asStringOrEmpty()
+                    val rawCover = imagesObj?.get("large").asStringOrEmpty()
                         .ifBlank { imagesObj?.get("common").asStringOrEmpty() }
                         .ifBlank { obj["image"].asStringOrEmpty() }
+                    val cover = normalizeImageUrl(rawCover, "https://bgm.tv")
                     val date = obj["date"].asStringOrEmpty()
                     val score = obj["rating"].asObjectOrNull()?.get("score").asStringOrEmpty()
                     val sub = listOfNotNull(
@@ -417,6 +437,8 @@ class ScraperService(
                 }
                 SearchResponse(list, if (list.isEmpty()) "未找到相关游戏" else "已从 Bangumi 获取 ${list.size} 条结果")
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             SearchResponse(emptyList(), e.message?.take(40) ?: "Bangumi 查询失败")
         }
@@ -427,7 +449,7 @@ class ScraperService(
         val id = candidate.externalId
         var title = candidate.title
         var originalTitle = candidate.originalTitle
-        var coverUrl = candidate.coverUrl
+        var coverUrl = normalizeImageUrl(candidate.coverUrl, "https://bgm.tv")
         var brand = ""
         var releaseDate = ""
         var summary = ""
@@ -454,9 +476,12 @@ class ScraperService(
                             title = name
                         }
                         val imagesObj = obj["images"].asObjectOrNull()
-                        val img = imagesObj?.get("large").asStringOrEmpty()
-                            .ifBlank { imagesObj?.get("common").asStringOrEmpty() }
-                            .ifBlank { obj["image"].asStringOrEmpty() }
+                        val img = normalizeImageUrl(
+                            imagesObj?.get("large").asStringOrEmpty()
+                                .ifBlank { imagesObj?.get("common").asStringOrEmpty() }
+                                .ifBlank { obj["image"].asStringOrEmpty() },
+                            "https://bgm.tv"
+                        )
                         if (img.isNotBlank()) coverUrl = img
 
                         releaseDate = obj["date"].asStringOrEmpty()
@@ -505,8 +530,11 @@ class ScraperService(
                             if (name.isBlank()) continue
                             val relation = obj["relation"].asStringOrEmpty().ifBlank { "主要角色" }
                             val imagesObj = obj["images"].asObjectOrNull()
-                            val avatar = imagesObj?.get("medium").asStringOrEmpty()
-                                .ifBlank { imagesObj?.get("grid").asStringOrEmpty() }
+                            val avatar = normalizeImageUrl(
+                                imagesObj?.get("medium").asStringOrEmpty()
+                                    .ifBlank { imagesObj?.get("grid").asStringOrEmpty() },
+                                "https://bgm.tv"
+                            )
                             val actors = obj["actors"].asArrayOrNull()
                             val cv = actors?.firstOrNull().asObjectOrNull()?.get("name").asStringOrEmpty()
                             parsedChars.add(
@@ -526,6 +554,8 @@ class ScraperService(
                     }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             // Return best-effort data
         }
@@ -565,6 +595,15 @@ class ScraperService(
 
     // ==================== VNDB Kana API v2 ====================
 
+    private fun stripVndbBbCodeAndSpoilers(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw
+            .replace(Regex("\\[spoiler][\\s\\S]*?\\[/spoiler]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\[/?[^\\]]+]"), "")
+            .replace(Regex("[ \\t]+"), " ")
+            .trim()
+    }
+
     private fun searchVndb(query: String): SearchResponse {
         val base = vndbApiBase.trimEnd('/')
         return try {
@@ -597,7 +636,7 @@ class ScraperService(
                     if (id.isBlank()) return@mapNotNull null
                     val title = obj["title"].asStringOrEmpty()
                     val altTitle = obj["alttitle"].asStringOrEmpty()
-                    val cover = obj["image"].asObjectOrNull()?.get("url").asStringOrEmpty()
+                    val cover = normalizeImageUrl(obj["image"].asObjectOrNull()?.get("url").asStringOrEmpty(), "https://vndb.org")
                     val released = obj["released"].asStringOrEmpty()
                     val dev = obj["developers"].asArrayOrNull()?.firstOrNull().asObjectOrNull()?.get("name").asStringOrEmpty()
                     SearchCandidate(
@@ -612,6 +651,8 @@ class ScraperService(
                 }
                 SearchResponse(list, if (list.isEmpty()) "VNDB 未找到相关条目" else "已从 VNDB 获取 ${list.size} 条结果")
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             SearchResponse(emptyList(), e.message?.take(40) ?: "VNDB 查询失败")
         }
@@ -622,7 +663,7 @@ class ScraperService(
         val vnId = candidate.externalId
         var title = candidate.title
         var originalTitle = candidate.originalTitle
-        var coverUrl = candidate.coverUrl
+        var coverUrl = normalizeImageUrl(candidate.coverUrl, "https://vndb.org")
         var brand = ""
         var releaseDate = ""
         var summary = ""
@@ -655,12 +696,11 @@ class ScraperService(
                             title = alt.ifBlank { t }
                             originalTitle = if (alt.isNotBlank() && alt != t) t else ""
                         }
-                        val img = obj["image"].asObjectOrNull()?.get("url").asStringOrEmpty()
+                        val img = normalizeImageUrl(obj["image"].asObjectOrNull()?.get("url").asStringOrEmpty(), "https://vndb.org")
                         if (img.isNotBlank()) coverUrl = img
                         releaseDate = obj["released"].asStringOrEmpty()
                         brand = obj["developers"].asArrayOrNull()?.firstOrNull().asObjectOrNull()?.get("name").asStringOrEmpty()
-                        summary = obj["description"].asStringOrEmpty()
-                            .replace(Regex("\\[/?[^\\]]+]"), "")
+                        summary = stripVndbBbCodeAndSpoilers(obj["description"].asStringOrEmpty())
                     }
                 }
             }
@@ -698,15 +738,21 @@ class ScraperService(
                                 CharacterRoute(
                                     name = cName,
                                     originalName = if (orig.isNotBlank() && orig != eng) eng else "",
-                                    avatarUrl = c["image"].asObjectOrNull()?.get("url").asStringOrEmpty(),
-                                    description = c["description"].asStringOrEmpty()
-                                        .replace(Regex("\\[/?[^\\]]+]"), "").take(240)
+                                    avatarUrl = normalizeImageUrl(
+                                        c["image"].asObjectOrNull()?.get("url").asStringOrEmpty(),
+                                        "https://vndb.org"
+                                    ),
+                                    description = stripVndbBbCodeAndSpoilers(
+                                        c["description"].asStringOrEmpty()
+                                    ).take(240)
                                 )
                             )
                         }
                     }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             // Return best-effort data
         }
@@ -722,6 +768,24 @@ class ScraperService(
             sourceUrl = "https://vndb.org/$vnId",
             characters = characters
         )
+    }
+
+    private fun extractImageUrl(img: org.jsoup.nodes.Element, baseDomain: String): String {
+        val rawAttr = img.attr("data-src").trim().ifBlank { img.attr("src").trim() }
+        if (rawAttr.startsWith("//")) return "https:$rawAttr"
+        val resolved = img.absUrl("data-src").ifBlank { img.absUrl("src") }.ifBlank { rawAttr }
+        return normalizeImageUrl(resolved, baseDomain)
+    }
+
+    private fun normalizeImageUrl(raw: String, baseDomain: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return when {
+            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("/") -> "${baseDomain.trimEnd('/')}$trimmed"
+            else -> trimmed
+        }
     }
 
     private fun sanitizeCookie(raw: String): String {

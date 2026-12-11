@@ -98,4 +98,29 @@ class GameDomainLogicTest {
         assertEquals(listOf("b", "c"), overwritten.map { it.id })
         assertEquals("Remote B", overwritten.first().title)
     }
+
+    @Test
+    fun applyRemoveCharacter_recalculatesAllClearOnRemove() {
+        val c1 = CharacterRoute(id = "c1", name = "Main", status = RouteStatus.CLEARED, clearedDate = "2026-12-01")
+        val c2 = CharacterRoute(id = "c2", name = "Side", status = RouteStatus.NOT_STARTED)
+        val game = GameEntry(
+            id = "g1",
+            title = "测试作",
+            status = GameStatus.PLAYING,
+            characters = listOf(c1, c2)
+        )
+
+        // Removing the non-cleared side character leaves 1/1 cleared -> upgrades to ALL_CLEAR
+        val (afterRemoveSide, justAllClear) = GameDomainLogic.applyRemoveCharacter(game, "c2", "2026-12-11")
+        assertTrue(justAllClear)
+        assertEquals(GameStatus.ALL_CLEAR, afterRemoveSide.status)
+        assertEquals("2026-12-11", afterRemoveSide.finishDate)
+        assertEquals(1, afterRemoveSide.characters.size)
+
+        // Removing the final character leaves 0 characters -> downgrades from ALL_CLEAR to PLAYING
+        val (afterRemoveAll, toastAgain) = GameDomainLogic.applyRemoveCharacter(afterRemoveSide, "c1", "2026-12-11")
+        assertFalse(toastAgain)
+        assertEquals(GameStatus.PLAYING, afterRemoveAll.status)
+        assertTrue(afterRemoveAll.characters.isEmpty())
+    }
 }

@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -96,6 +98,7 @@ fun GameDetailScreen(
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
     onUpdateGame: (GameEntry) -> Unit,
+    onUpdateReview: (String) -> Unit,
     onDeleteGame: () -> Unit,
     onUpdateRouteStatus: (String, RouteStatus) -> Unit,
     onToggleFavorite: (String) -> Unit,
@@ -110,24 +113,27 @@ fun GameDetailScreen(
     var showEditGameDialog by remember { mutableStateOf(false) }
     var showAddCharDialog by remember { mutableStateOf(false) }
     var showAddTagDialog by remember { mutableStateOf(false) }
-    var summaryExpanded by remember { mutableStateOf(false) }
+    var summaryExpanded by remember(game.id) { mutableStateOf(false) }
     var selectedCharacterForDetail by remember { mutableStateOf<CharacterRoute?>(null) }
+    var isDeleting by remember(game.id) { mutableStateOf(false) }
 
     var reviewDraft by remember(game.id) { mutableStateOf(game.review) }
     val latestGame by rememberUpdatedState(game)
-    val latestOnUpdate by rememberUpdatedState(onUpdateGame)
+    val latestOnUpdateReview by rememberUpdatedState(onUpdateReview)
 
     LaunchedEffect(game.id, reviewDraft) {
-        if (reviewDraft != latestGame.review) {
+        if (!isDeleting && reviewDraft != latestGame.review) {
             delay(500)
-            latestOnUpdate(latestGame.copy(review = reviewDraft))
+            if (!isDeleting) {
+                latestOnUpdateReview(reviewDraft)
+            }
         }
     }
 
     DisposableEffect(game.id) {
         onDispose {
-            if (reviewDraft != latestGame.review) {
-                latestOnUpdate(latestGame.copy(review = reviewDraft))
+            if (!isDeleting && reviewDraft != latestGame.review) {
+                latestOnUpdateReview(reviewDraft)
             }
         }
     }
@@ -537,10 +543,10 @@ fun GameDetailScreen(
 
     if (showEditGameDialog) {
         EditGameInfoDialog(
-            game = game,
+            game = game.copy(review = reviewDraft),
             onDismiss = { showEditGameDialog = false },
             onSave = { updated ->
-                onUpdateGame(updated)
+                onUpdateGame(updated.copy(review = reviewDraft))
                 showEditGameDialog = false
             }
         )
@@ -553,6 +559,7 @@ fun GameDetailScreen(
             text = { Text("确定要删除《${game.title}》及其全部角色线进度吗？此操作无法撤销。") },
             confirmButton = {
                 TextButton(onClick = {
+                    isDeleting = true
                     showDeleteConfirm = false
                     onDeleteGame()
                 }) { Text("确认删除", color = MaterialTheme.colorScheme.error) }
@@ -572,16 +579,20 @@ fun GameDetailScreen(
                 OutlinedTextField(
                     value = tagInput,
                     onValueChange = { tagInput = it },
-                    placeholder = { Text("例如：纯爱、悬疑、催泪、神作") },
+                    placeholder = { Text("例如：纯爱、悬疑、催泪") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp)
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val clean = tagInput.trim()
-                    if (clean.isNotBlank() && !game.tags.contains(clean)) {
-                        onUpdateGame(game.copy(tags = game.tags + clean))
+                    val newTags = tagInput
+                        .split(",", "，", " ", "/")
+                        .map { it.trim().trimStart('#').trim() }
+                        .filter { it.isNotBlank() && !game.tags.contains(it) }
+                        .distinct()
+                    if (newTags.isNotEmpty()) {
+                        onUpdateGame(game.copy(tags = game.tags + newTags, review = reviewDraft))
                     }
                     showAddTagDialog = false
                 }) { Text("添加") }
@@ -601,7 +612,10 @@ fun GameDetailScreen(
             onDismissRequest = { showAddCharDialog = false },
             title = { Text("新增角色 / 剧情线") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(value = cName, onValueChange = { cName = it }, label = { Text("角色名 / 路线名 *") }, singleLine = true)
                     OutlinedTextField(value = cCv, onValueChange = { cCv = it }, label = { Text("CV 声优（选填）") }, singleLine = true)
                     OutlinedTextField(value = cRole, onValueChange = { cRole = it }, label = { Text("定位（如：女主角 / True End）") }, singleLine = true)
@@ -644,7 +658,10 @@ fun GameDetailScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     if (latest.description.isNotBlank()) {
                         Text(latest.description, style = MaterialTheme.typography.bodySmall)
                     }
@@ -701,7 +718,10 @@ private fun EditGameInfoDialog(
         onDismissRequest = onDismiss,
         title = { Text("编辑作品信息") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("游戏名称 *") }, singleLine = true)
                 OutlinedTextField(value = originalTitle, onValueChange = { originalTitle = it }, label = { Text("原名") }, singleLine = true)
                 OutlinedTextField(value = brand, onValueChange = { brand = it }, label = { Text("开发社团") }, singleLine = true)

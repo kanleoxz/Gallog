@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,7 +74,7 @@ fun AddGameDialog(
 ) {
     var activeTab by remember { mutableIntStateOf(0) }
     var keyword by remember { mutableStateOf("") }
-    var selectedMode by remember { mutableStateOf(uiState.settings.defaultSource) }
+    var selectedMode by remember(uiState.settings.defaultSource) { mutableStateOf(uiState.settings.defaultSource) }
 
     var manualTitle by remember { mutableStateOf("") }
     var manualBrand by remember { mutableStateOf("") }
@@ -236,44 +238,55 @@ fun AddGameDialog(
                         }
                     }
                 } else {
-                    OutlinedTextField(
-                        value = manualTitle,
-                        onValueChange = { manualTitle = it },
-                        label = { Text("游戏名称 *") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = manualBrand,
-                        onValueChange = { manualBrand = it },
-                        label = { Text("开发商 / 社团（选填）") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = manualTags,
-                        onValueChange = { manualTags = it },
-                        label = { Text("标签（用逗号或空格分隔）") },
-                        placeholder = { Text("纯爱, 剧情作, 催泪") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = {
-                            val tags = manualTags.split(",", "，", " ", "/").map { it.trim() }.filter { it.isNotBlank() }
-                            onAddManual(manualTitle, manualBrand, tags)
-                        },
-                        enabled = manualTitle.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
                     ) {
-                        Text("创建并进入详情页")
+                        OutlinedTextField(
+                            value = manualTitle,
+                            onValueChange = { manualTitle = it },
+                            label = { Text("游戏名称 *") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = manualBrand,
+                            onValueChange = { manualBrand = it },
+                            label = { Text("开发商 / 社团（选填）") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = manualTags,
+                            onValueChange = { manualTags = it },
+                            label = { Text("标签（用逗号或空格分隔）") },
+                            placeholder = { Text("纯爱, 剧情作, 催泪") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = {
+                                val tags = manualTags
+                                    .split(",", "，", " ", "/")
+                                    .map { it.trim().trimStart('#').trim() }
+                                    .filter { it.isNotBlank() }
+                                    .distinct()
+                                onAddManual(manualTitle, manualBrand, tags)
+                            },
+                            enabled = manualTitle.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Text("创建并进入详情页")
+                        }
                     }
                 }
 

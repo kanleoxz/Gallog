@@ -61,6 +61,11 @@ class LocalRepositoryTest {
         assertEquals(1, parsed.games.size)
         assertEquals("Valid Game", parsed.games.first().title)
 
+        // UTF-8 BOM prefixed JSON (e.g. saved by Windows Notepad) must also parse cleanly
+        val bomParsed = repo.parseBackup("\uFEFF$raw")
+        assertEquals(1, bomParsed.games.size)
+        assertEquals("Valid Game", bomParsed.games.first().title)
+
         val invalidInputs = listOf("", "{}", """{"settings":{}}""", """{"games":"not-array"}""", "{broken")
         for (bad in invalidInputs) {
             var threw = false

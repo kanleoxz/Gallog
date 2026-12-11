@@ -79,6 +79,7 @@ fun GameDetailScreenLightPreview() {
             snackbarHostState = snackbarHostState,
             onBack = {},
             onUpdateGame = {},
+            onUpdateReview = {},
             onDeleteGame = {},
             onUpdateRouteStatus = { _, _ -> },
             onToggleFavorite = {},

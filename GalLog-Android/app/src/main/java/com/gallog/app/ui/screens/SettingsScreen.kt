@@ -390,7 +390,6 @@ fun SettingsScreen(
                         onClick = {
                             onUpdateSettings(
                                 settings.copy(
-                                    playerNickname = nickname.trim().ifBlank { "Galgame 旅人" },
                                     twoDFanDomain = domain.trim().ifBlank { "https://2dfan.com" },
                                     twoDFanCookie = cookie.replace(Regex("[\\r\\n]+"), " ").trim(),
                                     defaultSource = defaultSource
@@ -400,7 +399,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(20.dp)
                     ) {
-                        Text("保存抓取与个人配置")
+                        Text("保存抓取配置")
                     }
                 }
             }

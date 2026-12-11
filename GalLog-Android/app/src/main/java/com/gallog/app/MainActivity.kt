@@ -106,6 +106,7 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                 snackbarHostState = snackbarHostState,
                 onBack = { selectedGameId = null },
                 onUpdateGame = { vm.addOrUpdateGame(it) },
+                onUpdateReview = { review -> vm.updateGameReview(activeGame.id, review) },
                 onDeleteGame = {
                     vm.deleteGame(activeGame.id)
                     selectedGameId = null

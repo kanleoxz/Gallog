@@ -63,7 +63,7 @@ class LocalRepository(private val storageDir: File) {
     }
 
     fun parseBackup(rawJson: String): BackupPayload {
-        val trimmed = rawJson.trim()
+        val trimmed = rawJson.removePrefix("\uFEFF").trim()
         if (trimmed.isEmpty()) {
             throw IllegalArgumentException("备份文件内容为空")
         }

@@ -61,6 +61,32 @@ object GameDomainLogic {
     }
 
     /**
+     * Removes a character route and recalculates [GameStatus.ALL_CLEAR]:
+     * - If no characters remain and status was [GameStatus.ALL_CLEAR], downgrades to [GameStatus.PLAYING].
+     * - If remaining characters are non-empty and all cleared, upgrades to [GameStatus.ALL_CLEAR].
+     */
+    fun applyRemoveCharacter(
+        game: GameEntry,
+        characterId: String,
+        today: String
+    ): Pair<GameEntry, Boolean> {
+        val remaining = game.characters.filterNot { it.id == characterId }
+        val allCleared = remaining.isNotEmpty() && remaining.all { it.status == RouteStatus.CLEARED }
+        val newStatus = when {
+            remaining.isEmpty() && game.status == GameStatus.ALL_CLEAR -> GameStatus.PLAYING
+            allCleared -> GameStatus.ALL_CLEAR
+            else -> game.status
+        }
+        val newFinishDate = if (allCleared && game.finishDate.isBlank()) today else game.finishDate
+        val justAchievedAllClear = allCleared && game.status != GameStatus.ALL_CLEAR
+        return game.copy(
+            characters = remaining,
+            status = newStatus,
+            finishDate = newFinishDate
+        ) to justAchievedAllClear
+    }
+
+    /**
      * Merges or overwrites games during backup import.
      * In merge mode, entries whose ID already exists locally are skipped and new entries are prepended.
      */
