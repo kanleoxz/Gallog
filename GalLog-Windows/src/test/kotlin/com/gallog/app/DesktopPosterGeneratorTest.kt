@@ -2,6 +2,7 @@ package com.gallog.app
 
 import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.DimensionRatings
+import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RecommendationPosterOptions
@@ -78,5 +79,57 @@ class DesktopPosterGeneratorTest {
         val singleImg = ImageIO.read(singleFile)
         assertEquals(1080, singleImg.width)
         assertEquals(1520, singleImg.height)
+    }
+
+    @Test
+    fun generateAnnualWrappedPoster_darkAndLightThemes_producesValid1080pPngs() = runTest {
+        val outDir = tempFolder.newFolder("annual_posters")
+        val g1 = sampleGame().copy(
+            writers = listOf("木绪那智", "渡边僚一"),
+            artists = listOf("铃森"),
+            startDate = "2026-01-12",
+            finishDate = "2026-03-18"
+        )
+        val g2 = GameEntry(
+            id = "g-poster-2",
+            title = "CLANNAD",
+            brand = "Key",
+            writers = listOf("麻枝准"),
+            artists = listOf("樋上いたる"),
+            tags = listOf("催泪", "亲情"),
+            status = GameStatus.CLEARED,
+            rating = 9.8f,
+            playHours = 64f,
+            startDate = "2026-04-01",
+            finishDate = "2026-05-20",
+            characters = listOf(
+                CharacterRoute(name = "古河渚", status = RouteStatus.CLEARED, isFavorite = true, clearedDate = "2026-05-20")
+            )
+        )
+        val report = GameDomainLogic.buildAnnualReport(
+            games = listOf(g1, g2),
+            year = 2026,
+            nickname = "年度旅人"
+        )
+
+        val darkFile = ShareCardGenerator.generateAnnualWrappedPoster(
+            report = report,
+            darkStyle = true,
+            outputDir = outDir
+        ).getOrThrow()
+        assertTrue(darkFile.exists() && darkFile.length() > 10_000L)
+        val darkImg = ImageIO.read(darkFile)
+        assertEquals(1080, darkImg.width)
+        assertTrue(darkImg.height >= 1200)
+
+        val lightFile = ShareCardGenerator.generateAnnualWrappedPoster(
+            report = report,
+            darkStyle = false,
+            outputDir = outDir
+        ).getOrThrow()
+        assertTrue(lightFile.exists() && lightFile.length() > 10_000L)
+        val lightImg = ImageIO.read(lightFile)
+        assertEquals(1080, lightImg.width)
+        assertTrue(lightImg.height >= 1200)
     }
 }

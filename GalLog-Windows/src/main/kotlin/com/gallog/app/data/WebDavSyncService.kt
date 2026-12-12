@@ -151,8 +151,12 @@ object WebDavSyncMerger {
                     val preservedExe = if (remoteNewer && r.executablePath.isBlank()) l.executablePath else base.executablePath
                     val preservedProc = if (remoteNewer && r.processName.isBlank()) l.processName else base.processName
                     val preservedArgs = if (remoteNewer && r.launchArgs.isBlank()) l.launchArgs else base.launchArgs
+                    val preservedWriters = base.writers.ifEmpty { other.writers }
+                    val preservedArtists = base.artists.ifEmpty { other.artists }
 
                     val mergedEntry = base.copy(
+                        writers = preservedWriters,
+                        artists = preservedArtists,
                         playHours = adjustedPlayHours,
                         lastPlayedAt = max(l.lastPlayedAt, r.lastPlayedAt),
                         playSessions = mergedSessions,

@@ -84,6 +84,7 @@ fun SettingsScreen(
     onUpdateSettings: (AppSettings) -> Unit,
     onTestWebDav: (AppSettings) -> Unit = {},
     onSyncWebDav: (WebDavSyncMode, AppSettings) -> Unit = { _, _ -> },
+    onOpenAccountImport: () -> Unit = {},
     onBuildBackupJson: suspend () -> String,
     onBuildCsvText: suspend () -> String,
     onImportBackupJson: (String, Boolean) -> Unit,
@@ -485,6 +486,29 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
+                        }
+                    }
+                }
+
+                // 1.9 Bangumi / VNDB Account Batch Import
+                item {
+                    SettingsGroupCard(
+                        title = "Bangumi / VNDB 账号批量导入",
+                        icon = Icons.Outlined.CloudDownload
+                    ) {
+                        Text(
+                            text = "输入 Bangumi 或 VNDB 用户名 / 主页链接，一键批量迁移已玩、在玩、想玩的游戏列表，连同个人评分、短评、社团与剧本家/画师信息自动入库。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onOpenAccountImport,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("打开 Bangumi / VNDB 批量导入向导")
                         }
                     }
                 }

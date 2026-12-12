@@ -4,12 +4,15 @@ import android.app.Application
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.gallog.app.data.AccountImportFetchResult
+import com.gallog.app.data.AccountImportService
 import com.gallog.app.data.AppSettings
 import com.gallog.app.data.BackupPayload
 import com.gallog.app.data.BrandProfile
 import com.gallog.app.data.CharacterCategory
 import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.DataSourceMode
+import com.gallog.app.data.ExternalAccountPlatform
 import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
@@ -48,6 +51,8 @@ data class GalLogUiState(
     val loadingBrands: Set<String> = emptySet(),
     val selectedStatusFilter: GameStatus? = null,
     val selectedBrandFilter: String? = null,
+    val selectedWriterFilter: String? = null,
+    val selectedArtistFilter: String? = null,
     val selectedTagFilter: String? = null,
     val groupByBrand: Boolean = false,
     val searchQuery: String = "",
@@ -58,6 +63,9 @@ data class GalLogUiState(
     val isSyncingWebDav: Boolean = false,
     val isTestingWebDav: Boolean = false,
     val webDavStatusNote: String = "",
+    val isImportingAccount: Boolean = false,
+    val accountImportStatus: String = "",
+    val accountImportResult: AccountImportFetchResult? = null,
     val onlineCandidates: List<SearchCandidate> = emptyList(),
     val onlineStatusMessage: String = "",
     val toastMessage: String? = null,
@@ -66,12 +74,38 @@ data class GalLogUiState(
     val hasActiveFilters: Boolean
         get() = selectedStatusFilter != null ||
             selectedBrandFilter != null ||
+            selectedWriterFilter != null ||
+            selectedArtistFilter != null ||
             selectedTagFilter != null ||
             searchQuery.isNotBlank()
 
     val allBrands: List<Pair<String, Int>> by lazy(LazyThreadSafetyMode.NONE) {
         games
             .map { it.brand.trim() }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .map { it.key to it.value }
+    }
+
+    val allWriters: List<Pair<String, Int>> by lazy(LazyThreadSafetyMode.NONE) {
+        games
+            .flatMap { it.writers }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .map { it.key to it.value }
+    }
+
+    val allArtists: List<Pair<String, Int>> by lazy(LazyThreadSafetyMode.NONE) {
+        games
+            .flatMap { it.artists }
+            .map { it.trim() }
             .filter { it.isNotBlank() }
             .groupingBy { it }
             .eachCount()
@@ -89,15 +123,19 @@ data class GalLogUiState(
         val base = games.filter { g ->
             val statusOk = selectedStatusFilter == null || g.status == selectedStatusFilter
             val brandOk = selectedBrandFilter == null || g.brand.trim() == selectedBrandFilter
+            val writerOk = selectedWriterFilter == null || g.writers.any { it.trim() == selectedWriterFilter }
+            val artistOk = selectedArtistFilter == null || g.artists.any { it.trim() == selectedArtistFilter }
             val tagOk = selectedTagFilter == null || g.tags.contains(selectedTagFilter)
             val q = searchQuery.trim()
             val queryOk = q.isEmpty() ||
                 g.title.contains(q, ignoreCase = true) ||
                 g.originalTitle.contains(q, ignoreCase = true) ||
                 g.brand.contains(q, ignoreCase = true) ||
+                g.writers.any { it.contains(q, ignoreCase = true) } ||
+                g.artists.any { it.contains(q, ignoreCase = true) } ||
                 g.tags.any { it.contains(q, ignoreCase = true) } ||
                 g.characters.any { it.name.contains(q, ignoreCase = true) }
-            statusOk && brandOk && tagOk && queryOk
+            statusOk && brandOk && writerOk && artistOk && tagOk && queryOk
         }
         when (sortOption) {
             SortOption.UPDATED_DESC -> base.sortedByDescending { it.updatedAt }
@@ -113,6 +151,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
     private val repository = LocalRepository(application.applicationContext)
     private val scraper = ScraperService()
     private val webDav = WebDavSyncService()
+    private val accountImporter = AccountImportService()
 
     private val _uiState = MutableStateFlow(GalLogUiState())
     val uiState: StateFlow<GalLogUiState> = _uiState.asStateFlow()
@@ -120,6 +159,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
     private val persistChannel = Channel<BackupPayload>(Channel.CONFLATED)
     private var searchJob: Job? = null
     private var autoSyncJob: Job? = null
+    private var accountImportJob: Job? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -188,6 +228,16 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         return if (games.any { it.brand.trim() == currentBrand }) currentBrand else null
     }
 
+    private fun sanitizeWriterFilter(games: List<GameEntry>, currentWriter: String?): String? {
+        if (currentWriter == null) return null
+        return if (games.any { g -> g.writers.any { it.trim() == currentWriter } }) currentWriter else null
+    }
+
+    private fun sanitizeArtistFilter(games: List<GameEntry>, currentArtist: String?): String? {
+        if (currentArtist == null) return null
+        return if (games.any { g -> g.artists.any { it.trim() == currentArtist } }) currentArtist else null
+    }
+
     fun consumeToast() {
         _uiState.update { it.copy(toastMessage = null) }
     }
@@ -211,6 +261,18 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(selectedBrandFilter = nextBrand) }
         if (nextBrand != null) {
             ensureBrandProfile(nextBrand)
+        }
+    }
+
+    fun setWriterFilter(writer: String?) {
+        _uiState.update {
+            it.copy(selectedWriterFilter = if (writer == null || it.selectedWriterFilter == writer) null else writer)
+        }
+    }
+
+    fun setArtistFilter(artist: String?) {
+        _uiState.update {
+            it.copy(selectedArtistFilter = if (artist == null || it.selectedArtistFilter == artist) null else artist)
         }
     }
 
@@ -270,6 +332,8 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 selectedStatusFilter = null,
                 selectedBrandFilter = null,
+                selectedWriterFilter = null,
+                selectedArtistFilter = null,
                 selectedTagFilter = null,
                 searchQuery = ""
             )
@@ -601,6 +665,8 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                     enriched.isAdult != target.isAdult ||
                     enriched.characters != target.characters ||
                     enriched.tags != target.tags ||
+                    enriched.writers != target.writers ||
+                    enriched.artists != target.artists ||
                     enriched.title != target.title ||
                     enriched.originalTitle != target.originalTitle ||
                     enriched.brand != target.brand ||
@@ -610,13 +676,16 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                     val addedChars = (stamped.characters.size - target.characters.size).coerceAtLeast(0)
                     val addedTags = (stamped.tags.size - target.tags.size).coerceAtLeast(0)
                     val addedShots = (stamped.screenshots.size - target.screenshots.size).coerceAtLeast(0)
+                    val addedCreators = (stamped.writers != target.writers && stamped.writers.isNotEmpty()) ||
+                        (stamped.artists != target.artists && stamped.artists.isNotEmpty())
                     val portraitCount = stamped.characters.count { it.avatarUrl.isNotBlank() }
                     val msg = buildString {
                         append("已同步补全")
                         if (addedChars > 0) append(" $addedChars 位角色")
                         if (addedTags > 0) append(" $addedTags 个标签")
                         if (addedShots > 0) append(" $addedShots 张画面")
-                        if (addedChars == 0 && addedTags == 0 && addedShots == 0) append("中文简介、分级与立绘")
+                        if (addedCreators) append(" 剧本家/画师")
+                        if (addedChars == 0 && addedTags == 0 && addedShots == 0 && !addedCreators) append("中文简介、分级与立绘")
                         append("（共 ${stamped.characters.size} 位角色，$portraitCount 张立绘）")
                     }
                     _uiState.update { state ->
@@ -660,6 +729,150 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { state ->
             persist(state.games, newSettings, triggerAutoSync = false)
             state.copy(settings = newSettings, toastMessage = "设置已保存")
+        }
+    }
+
+    // ==================== Bangumi / VNDB Account Batch Import ====================
+
+    fun fetchExternalAccount(
+        platform: ExternalAccountPlatform,
+        accountInput: String,
+        accessToken: String = ""
+    ) {
+        accountImportJob?.cancel()
+        accountImportJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isImportingAccount = true,
+                    accountImportResult = null,
+                    accountImportStatus = "正在连接 ${platform.label} 拉取游戏收藏..."
+                )
+            }
+            val res = accountImporter.fetchAccountLibrary(
+                platform = platform,
+                accountInput = accountInput,
+                accessToken = accessToken,
+                existingGames = _uiState.value.games,
+                onProgress = { msg ->
+                    _uiState.update { it.copy(accountImportStatus = msg) }
+                }
+            )
+            res.onSuccess { fetched ->
+                val newCount = fetched.items.count { !it.isDuplicate }
+                val dupCount = fetched.items.size - newCount
+                _uiState.update {
+                    it.copy(
+                        isImportingAccount = false,
+                        accountImportResult = fetched,
+                        accountImportStatus = if (fetched.items.isEmpty()) {
+                            "该账号下暂未读取到公开的游戏条目（私有收藏需填写 Token）"
+                        } else {
+                            "已读取 ${fetched.items.size} 部作品（新作品 $newCount 部 · 库中已有 $dupCount 部）"
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isImportingAccount = false,
+                        accountImportResult = null,
+                        accountImportStatus = "拉取失败：${err.message?.take(70) ?: "请检查账号名或网络"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun commitAccountImport(
+        selectedExternalIds: Set<String>,
+        updateExisting: Boolean,
+        enrichBangumiCreators: Boolean,
+        accessToken: String = "",
+        onDone: () -> Unit = {}
+    ) {
+        val fetched = _uiState.value.accountImportResult ?: return
+        val selectedItems = fetched.items.filter { it.externalId in selectedExternalIds }
+        if (selectedItems.isEmpty()) {
+            showToast("请至少勾选一部要导入的作品")
+            return
+        }
+        accountImportJob?.cancel()
+        accountImportJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isImportingAccount = true,
+                    accountImportStatus = if (enrichBangumiCreators && fetched.platform == ExternalAccountPlatform.BANGUMI) {
+                        "正在并发补全社团、剧本家与画师信息 (0/${selectedItems.size})..."
+                    } else {
+                        "正在导入 ${selectedItems.size} 部作品..."
+                    }
+                )
+            }
+            try {
+                val finalItems = if (enrichBangumiCreators && fetched.platform == ExternalAccountPlatform.BANGUMI) {
+                    accountImporter.enrichBangumiItems(
+                        items = selectedItems,
+                        accessToken = accessToken,
+                        onProgress = { done, total ->
+                            _uiState.update {
+                                it.copy(accountImportStatus = "正在补全社团、剧本家与画师 ($done/$total)...")
+                            }
+                        }
+                    )
+                } else {
+                    selectedItems
+                }
+                val now = System.currentTimeMillis()
+                _uiState.update { state ->
+                    val outcome = AccountImportService.mergeImportedGames(
+                        existing = state.games,
+                        selectedItems = finalItems,
+                        updateExisting = updateExisting,
+                        nowMs = now
+                    )
+                    val importedIds = outcome.mergedGames.map { it.id }.toSet()
+                    val cleanedDeleted = state.deletedGameIds - importedIds
+                    persist(outcome.mergedGames, state.settings, deletedGameIds = cleanedDeleted)
+                    val summary = buildString {
+                        append("批量导入完成：新增 ${outcome.addedCount} 部")
+                        if (outcome.updatedCount > 0) append("，补全已有 ${outcome.updatedCount} 部")
+                        if (outcome.skippedCount > 0) append("，跳过重复 ${outcome.skippedCount} 部")
+                    }
+                    state.copy(
+                        isImportingAccount = false,
+                        games = outcome.mergedGames,
+                        deletedGameIds = cleanedDeleted,
+                        selectedBrandFilter = sanitizeBrandFilter(outcome.mergedGames, state.selectedBrandFilter),
+                        selectedWriterFilter = sanitizeWriterFilter(outcome.mergedGames, state.selectedWriterFilter),
+                        selectedArtistFilter = sanitizeArtistFilter(outcome.mergedGames, state.selectedArtistFilter),
+                        selectedTagFilter = sanitizeTagFilter(outcome.mergedGames, state.selectedTagFilter),
+                        accountImportResult = null,
+                        accountImportStatus = "",
+                        toastMessage = summary
+                    )
+                }
+                onDone()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isImportingAccount = false,
+                        accountImportStatus = "导入中断：${e.message?.take(60) ?: "请重试"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAccountImport() {
+        accountImportJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isImportingAccount = false,
+                accountImportStatus = "",
+                accountImportResult = null
+            )
         }
     }
 

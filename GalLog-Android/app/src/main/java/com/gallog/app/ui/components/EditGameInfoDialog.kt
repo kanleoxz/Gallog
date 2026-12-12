@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.ui.theme.GoogleGreen
@@ -63,6 +64,8 @@ fun EditGameInfoDialog(
     var title by remember(game.id) { mutableStateOf(game.title) }
     var originalTitle by remember(game.id) { mutableStateOf(game.originalTitle) }
     var brand by remember(game.id) { mutableStateOf(game.brand) }
+    var writersText by remember(game.id) { mutableStateOf(game.writers.joinToString(", ")) }
+    var artistsText by remember(game.id) { mutableStateOf(game.artists.joinToString(", ")) }
     var releaseDate by remember(game.id) { mutableStateOf(game.releaseDate) }
     var status by remember(game.id) { mutableStateOf(game.status) }
     var isAdult by remember(game.id) { mutableStateOf(game.isAdult) }
@@ -116,6 +119,24 @@ fun EditGameInfoDialog(
                     value = brand,
                     onValueChange = { brand = it },
                     label = { Text("开发社团") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = writersText,
+                    onValueChange = { writersText = it },
+                    label = { Text("剧本家（逗号或顿号分隔）") },
+                    placeholder = { Text("例如：麻枝准, 新岛夕, 天宫りつ") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = artistsText,
+                    onValueChange = { artistsText = it },
+                    label = { Text("画师 / 原画（逗号或顿号分隔）") },
+                    placeholder = { Text("例如：むりりん, こぶいち, Na-Ga") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -280,6 +301,8 @@ fun EditGameInfoDialog(
                             title = title.trim(),
                             originalTitle = originalTitle.trim(),
                             brand = brand.trim(),
+                            writers = GameDomainLogic.parseCreatorList(writersText, maxCount = 8),
+                            artists = GameDomainLogic.parseCreatorList(artistsText, maxCount = 8),
                             releaseDate = releaseDate.trim(),
                             status = status,
                             isAdult = isAdult,

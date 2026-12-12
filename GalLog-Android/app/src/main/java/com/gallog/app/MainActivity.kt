@@ -65,7 +65,9 @@ import com.gallog.app.ui.components.AllClearCelebrationOverlay
 import com.gallog.app.ui.components.GalLogMotion
 import com.gallog.app.ui.components.LocalAnimatedVisibilityScope
 import com.gallog.app.ui.components.LocalSharedTransitionScope
+import com.gallog.app.ui.screens.AccountImportDialog
 import com.gallog.app.ui.screens.AddGameDialog
+import com.gallog.app.ui.screens.AnnualReportDialog
 import com.gallog.app.ui.screens.DashboardScreen
 import com.gallog.app.ui.screens.GameDetailScreen
 import com.gallog.app.ui.screens.LibraryScreen
@@ -125,6 +127,8 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
     var selectedGameId by rememberSaveable { mutableStateOf<String?>(null) }
     var lastViewedGame by remember { mutableStateOf<GameEntry?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showAccountImportDialog by remember { mutableStateOf(false) }
+    var showAnnualReportDialog by remember { mutableStateOf(false) }
     var isLibrarySelectionMode by remember { mutableStateOf(false) }
     var recommendationInitialIds by remember { mutableStateOf<Set<String>?>(null) }
 
@@ -309,6 +313,8 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                                                     uiState = uiState,
                                                     onStatusFilterChange = { vm.setStatusFilter(it) },
                                                     onBrandFilterChange = { vm.setBrandFilter(it) },
+                                                    onWriterFilterChange = { vm.setWriterFilter(it) },
+                                                    onArtistFilterChange = { vm.setArtistFilter(it) },
                                                     onToggleGroupByBrand = { vm.toggleGroupByBrand() },
                                                     onEnsureBrandProfile = { vm.ensureBrandProfile(it) },
                                                     onRefreshBrandProfile = { vm.ensureBrandProfile(it, forceRefresh = true) },
@@ -335,6 +341,7 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                                                     uiState = uiState,
                                                     onShowToast = { vm.showToast(it) },
                                                     onOpenRecommendPoster = { recommendationInitialIds = emptySet() },
+                                                    onOpenAnnualReport = { showAnnualReportDialog = true },
                                                     onGameClick = { selectedGameId = it },
                                                     onEnsureBrandProfile = { vm.ensureBrandProfile(it) },
                                                     onRefreshBrandProfile = { vm.ensureBrandProfile(it, forceRefresh = true) }
@@ -345,6 +352,7 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                                                     onUpdateSettings = { vm.updateSettings(it) },
                                                     onTestWebDav = { vm.testWebDavConnection(it) },
                                                     onSyncWebDav = { mode, cfg -> vm.syncWithWebDav(mode = mode, overrideSettings = cfg) },
+                                                    onOpenAccountImport = { showAccountImportDialog = true },
                                                     onBuildBackupJson = { vm.buildBackupJson() },
                                                     onBuildCsvText = { vm.buildCsvText() },
                                                     onImportBackupJson = { raw, merge -> vm.importBackupJson(raw, merge) },
@@ -385,7 +393,37 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                         showAddDialog = false
                         selectedGameId = newId
                     }
+                },
+                onOpenAccountImport = {
+                    showAddDialog = false
+                    vm.clearOnlineSearch()
+                    showAccountImportDialog = true
                 }
+            )
+        }
+
+        if (showAccountImportDialog) {
+            AccountImportDialog(
+                uiState = uiState,
+                onFetchAccount = { platform, input, token ->
+                    vm.fetchExternalAccount(platform, input, token)
+                },
+                onCommitImport = { ids, updateExisting, enrichCreators, token, done ->
+                    vm.commitAccountImport(ids, updateExisting, enrichCreators, token, done)
+                },
+                onDismiss = {
+                    showAccountImportDialog = false
+                    vm.clearAccountImport()
+                }
+            )
+        }
+
+        if (showAnnualReportDialog) {
+            AnnualReportDialog(
+                games = uiState.games,
+                nickname = uiState.settings.playerNickname,
+                onDismiss = { showAnnualReportDialog = false },
+                onShowToast = { vm.showToast(it) }
             )
         }
 

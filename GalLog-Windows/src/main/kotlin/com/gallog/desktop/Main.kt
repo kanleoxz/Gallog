@@ -95,7 +95,9 @@ import com.gallog.app.ui.components.AllClearCelebrationOverlay
 import com.gallog.app.ui.components.GalLogMotion
 import com.gallog.app.ui.components.LocalAnimatedVisibilityScope
 import com.gallog.app.ui.components.LocalSharedTransitionScope
+import com.gallog.app.ui.screens.AccountImportDialog
 import com.gallog.app.ui.screens.AddGameDialog
+import com.gallog.app.ui.screens.AnnualReportDialog
 import com.gallog.app.ui.screens.DashboardScreen
 import com.gallog.app.ui.screens.GameDetailScreen
 import com.gallog.app.ui.screens.LibraryScreen
@@ -294,6 +296,8 @@ private fun GalLogDesktopRoot(
     val uiState by vm.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var lastViewedGame by remember { mutableStateOf<GameEntry?>(null) }
+    var showAccountImportDialog by remember { mutableStateOf(false) }
+    var showAnnualReportDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.toastMessage) {
         val msg = uiState.toastMessage
@@ -416,6 +420,8 @@ private fun GalLogDesktopRoot(
                                                         activeTrackingSession = activeTrackingSession,
                                                         onStatusFilterChange = { vm.setStatusFilter(it) },
                                                         onBrandFilterChange = { vm.setBrandFilter(it) },
+                                                        onWriterFilterChange = { vm.setWriterFilter(it) },
+                                                        onArtistFilterChange = { vm.setArtistFilter(it) },
                                                         onToggleGroupByBrand = { vm.toggleGroupByBrand() },
                                                         onEnsureBrandProfile = { vm.ensureBrandProfile(it) },
                                                         onRefreshBrandProfile = { vm.ensureBrandProfile(it, forceRefresh = true) },
@@ -446,6 +452,7 @@ private fun GalLogDesktopRoot(
                                                         uiState = uiState,
                                                         onShowToast = { vm.showToast(it) },
                                                         onOpenRecommendPoster = { onRecommendationIdsChange(emptySet()) },
+                                                        onOpenAnnualReport = { showAnnualReportDialog = true },
                                                         onGameClick = { onSelectedGameChange(it) },
                                                         onEnsureBrandProfile = { vm.ensureBrandProfile(it) },
                                                         onRefreshBrandProfile = { vm.ensureBrandProfile(it, forceRefresh = true) }
@@ -456,6 +463,7 @@ private fun GalLogDesktopRoot(
                                                         onUpdateSettings = { vm.updateSettings(it) },
                                                         onTestWebDav = { vm.testWebDavConnection(it) },
                                                         onSyncWebDav = { mode, cfg -> vm.syncWithWebDav(mode = mode, overrideSettings = cfg) },
+                                                        onOpenAccountImport = { showAccountImportDialog = true },
                                                         onBuildBackupJson = { vm.buildBackupJson() },
                                                         onBuildCsvText = { vm.buildCsvText() },
                                                         onImportBackupJson = { raw, merge -> vm.importBackupJson(raw, merge) },
@@ -496,7 +504,37 @@ private fun GalLogDesktopRoot(
                         onShowAddDialogChange(false)
                         onSelectedGameChange(newId)
                     }
+                },
+                onOpenAccountImport = {
+                    onShowAddDialogChange(false)
+                    vm.clearOnlineSearch()
+                    showAccountImportDialog = true
                 }
+            )
+        }
+
+        if (showAccountImportDialog) {
+            AccountImportDialog(
+                uiState = uiState,
+                onFetchAccount = { platform, input, token ->
+                    vm.fetchExternalAccount(platform, input, token)
+                },
+                onCommitImport = { ids, updateExisting, enrichCreators, token, done ->
+                    vm.commitAccountImport(ids, updateExisting, enrichCreators, token, done)
+                },
+                onDismiss = {
+                    showAccountImportDialog = false
+                    vm.clearAccountImport()
+                }
+            )
+        }
+
+        if (showAnnualReportDialog) {
+            AnnualReportDialog(
+                games = uiState.games,
+                nickname = uiState.settings.playerNickname,
+                onDismiss = { showAnnualReportDialog = false },
+                onShowToast = { vm.showToast(it) }
             )
         }
 
@@ -568,7 +606,7 @@ private fun DesktopSidebar(
                     }
                 }
                 Text(
-                    text = "Windows 桌面版 · v1.4.1",
+                    text = "Windows 桌面版 · v1.4.3",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 6.dp, top = 2.dp)

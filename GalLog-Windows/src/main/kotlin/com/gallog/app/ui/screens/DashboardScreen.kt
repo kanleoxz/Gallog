@@ -90,6 +90,7 @@ fun DashboardScreen(
     uiState: GalLogUiState,
     onShowToast: (String) -> Unit,
     onOpenRecommendPoster: () -> Unit = {},
+    onOpenAnnualReport: () -> Unit = {},
     onGameClick: (String) -> Unit = {},
     onEnsureBrandProfile: (String) -> Unit = {},
     onRefreshBrandProfile: (String) -> Unit = {}
@@ -98,22 +99,31 @@ fun DashboardScreen(
     var isGeneratingPoster by remember { mutableStateOf(false) }
     var generatedPosterFile by remember { mutableStateOf<File?>(null) }
     var selectedBrand by remember { mutableStateOf<String?>(null) }
+    var selectedWriter by remember { mutableStateOf<String?>(null) }
+    var selectedArtist by remember { mutableStateOf<String?>(null) }
 
     val allBrands = uiState.allBrands
     LaunchedEffect(uiState.games) {
         if (selectedBrand != null && uiState.games.none { it.brand.trim() == selectedBrand }) {
             selectedBrand = null
         }
+        if (selectedWriter != null && uiState.games.none { g -> g.writers.any { it.trim() == selectedWriter } }) {
+            selectedWriter = null
+        }
+        if (selectedArtist != null && uiState.games.none { g -> g.artists.any { it.trim() == selectedArtist } }) {
+            selectedArtist = null
+        }
     }
     LaunchedEffect(selectedBrand) {
         selectedBrand?.let { onEnsureBrandProfile(it) }
     }
 
-    val games = remember(uiState.games, selectedBrand) {
-        if (selectedBrand == null) {
-            uiState.games
-        } else {
-            uiState.games.filter { it.brand.trim() == selectedBrand }
+    val games = remember(uiState.games, selectedBrand, selectedWriter, selectedArtist) {
+        uiState.games.filter { g ->
+            val brandOk = selectedBrand == null || g.brand.trim() == selectedBrand
+            val writerOk = selectedWriter == null || g.writers.any { it.trim() == selectedWriter }
+            val artistOk = selectedArtist == null || g.artists.any { it.trim() == selectedArtist }
+            brandOk && writerOk && artistOk
         }
     }
     val totalGames = games.size
@@ -150,6 +160,26 @@ fun DashboardScreen(
 
     val topBrands = games
         .map { it.brand.trim() }
+        .filter { it.isNotBlank() }
+        .groupingBy { it }
+        .eachCount()
+        .entries
+        .sortedByDescending { it.value }
+        .take(5)
+
+    val topWriters = games
+        .flatMap { it.writers }
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .groupingBy { it }
+        .eachCount()
+        .entries
+        .sortedByDescending { it.value }
+        .take(5)
+
+    val topArtists = games
+        .flatMap { it.artists }
+        .map { it.trim() }
         .filter { it.isNotBlank() }
         .groupingBy { it }
         .eachCount()
@@ -205,12 +235,14 @@ fun DashboardScreen(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
+                            val headerTitle = when {
+                                selectedWriter != null -> "剧本家：$selectedWriter"
+                                selectedArtist != null -> "画师：$selectedArtist"
+                                selectedBrand != null -> "$selectedBrand · 会社数据统计"
+                                else -> "${uiState.settings.playerNickname} 的数据看板"
+                            }
                             Text(
-                                text = if (selectedBrand != null) {
-                                    "$selectedBrand · 会社数据统计"
-                                } else {
-                                    "${uiState.settings.playerNickname} 的数据看板"
-                                },
+                                text = headerTitle,
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -227,6 +259,15 @@ fun DashboardScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (games.isNotEmpty()) {
+                            FilledTonalButton(
+                                onClick = onOpenAnnualReport,
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = GoogleAmber, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("年度总结海报", style = MaterialTheme.typography.labelMedium)
+                            }
                             FilledTonalButton(
                                 onClick = onOpenRecommendPoster,
                                 shape = RoundedCornerShape(20.dp),
@@ -267,14 +308,46 @@ fun DashboardScreen(
                     }
                 }
 
-                // Per-Company Data Scope Selector
-                if (allBrands.isNotEmpty()) {
+                // Per-Company & Creator Data Scope Selector
+                if (allBrands.isNotEmpty() || selectedWriter != null || selectedArtist != null) {
                     Spacer(modifier = Modifier.height(10.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        selectedWriter?.let { w ->
+                            item(key = "active_writer") {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { selectedWriter = null },
+                                    label = { Text("剧本: $w ×", fontSize = 12.sp) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = Color(0xFF8430CE).copy(alpha = 0.16f),
+                                        selectedLabelColor = Color(0xFF8430CE)
+                                    )
+                                )
+                            }
+                        }
+                        selectedArtist?.let { a ->
+                            item(key = "active_artist") {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { selectedArtist = null },
+                                    label = { Text("画师: $a ×", fontSize = 12.sp) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = Color(0xFFE91E63).copy(alpha = 0.16f),
+                                        selectedLabelColor = Color(0xFFE91E63)
+                                    )
+                                )
+                            }
+                        }
                         item {
                             FilterChip(
-                                selected = selectedBrand == null,
-                                onClick = { selectedBrand = null },
+                                selected = selectedBrand == null && selectedWriter == null && selectedArtist == null,
+                                onClick = {
+                                    selectedBrand = null
+                                    selectedWriter = null
+                                    selectedArtist = null
+                                },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Outlined.Business,
@@ -492,6 +565,55 @@ fun DashboardScreen(
                                 }
                             }
                         }
+                        // Row 3.5: Top Writers & Top Artists (Creator Dimension)
+                        if ((selectedWriter == null && topWriters.isNotEmpty()) || (selectedArtist == null && topArtists.isNotEmpty())) {
+                            item(key = "wide_row_creators") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    if (selectedWriter == null && topWriters.isNotEmpty()) {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            DashboardSectionCard(title = "最常推的剧本家 TOP 5") {
+                                                val maxW = topWriters.first().value
+                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                    topWriters.forEach { (writer, count) ->
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .clickable { selectedWriter = writer }
+                                                        ) {
+                                                            HorizontalRankBar(writer, count, maxW, Color(0xFF8430CE))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (selectedArtist == null && topArtists.isNotEmpty()) {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            DashboardSectionCard(title = "最常推的画师 / 原画 TOP 5") {
+                                                val maxA = topArtists.first().value
+                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                    topArtists.forEach { (artist, count) ->
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .clickable { selectedArtist = artist }
+                                                        ) {
+                                                            HorizontalRankBar(artist, count, maxA, Color(0xFFE91E63))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else {
                         // Single column fallback
                         item {
@@ -537,6 +659,44 @@ fun DashboardScreen(
                                                     .clickable { selectedBrand = brand }
                                             ) {
                                                 HorizontalRankBar(brand, count, maxB, GoogleBlue)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (selectedWriter == null && topWriters.isNotEmpty()) {
+                            item {
+                                DashboardSectionCard(title = "最常推的剧本家 TOP 5") {
+                                    val maxW = topWriters.first().value
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        topWriters.forEach { (writer, count) ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { selectedWriter = writer }
+                                            ) {
+                                                HorizontalRankBar(writer, count, maxW, Color(0xFF8430CE))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (selectedArtist == null && topArtists.isNotEmpty()) {
+                            item {
+                                DashboardSectionCard(title = "最常推的画师 / 原画 TOP 5") {
+                                    val maxA = topArtists.first().value
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        topArtists.forEach { (artist, count) ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { selectedArtist = artist }
+                                            ) {
+                                                HorizontalRankBar(artist, count, maxA, Color(0xFFE91E63))
                                             }
                                         }
                                     }

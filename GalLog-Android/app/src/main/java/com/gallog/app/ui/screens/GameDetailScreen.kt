@@ -194,6 +194,8 @@ fun GameDetailScreen(
         game.isAdult == null ||
         game.summary.isBlank() ||
         game.tags.isEmpty() ||
+        game.writers.isEmpty() ||
+        game.artists.isEmpty() ||
         game.characters.size <= 4 ||
         game.characters.any { it.avatarUrl.isBlank() } ||
         hasEnglishBio
@@ -339,6 +341,24 @@ fun GameDetailScreen(
                                         text = "社团：${game.brand}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                if (game.writers.isNotEmpty()) {
+                                    Text(
+                                        text = "剧本：${game.writers.joinToString(" / ")}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (game.artists.isNotEmpty()) {
+                                    Text(
+                                        text = "画师：${game.artists.joinToString(" / ")}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 if (game.releaseDate.isNotBlank()) {

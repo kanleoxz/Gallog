@@ -1,6 +1,7 @@
 package com.gallog.app.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -121,6 +122,8 @@ fun LibraryScreen(
     activeTrackingSession: ActiveTrackingSession? = null,
     onStatusFilterChange: (GameStatus?) -> Unit,
     onBrandFilterChange: (String?) -> Unit = {},
+    onWriterFilterChange: (String?) -> Unit = {},
+    onArtistFilterChange: (String?) -> Unit = {},
     onToggleGroupByBrand: () -> Unit = {},
     onEnsureBrandProfile: (String) -> Unit = {},
     onRefreshBrandProfile: (String) -> Unit = {},
@@ -144,6 +147,7 @@ fun LibraryScreen(
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var useGridLayout by remember { mutableStateOf(true) }
+    var showCreatorsRow by remember { mutableStateOf(false) }
 
     var editingGame by remember { mutableStateOf<GameEntry?>(null) }
     var bindingGame by remember { mutableStateOf<GameEntry?>(null) }
@@ -498,7 +502,7 @@ fun LibraryScreen(
                             onValueChange = onSearchQueryChange,
                             placeholder = {
                                 Text(
-                                    text = "搜索作品、社团、角色或标签...",
+                                    text = "搜索作品、社团、剧本家、画师、角色或标签...",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -634,6 +638,30 @@ fun LibraryScreen(
                                     }
                                 }
                             }
+                            if (uiState.allWriters.isNotEmpty() || uiState.allArtists.isNotEmpty()) {
+                                item {
+                                    val creatorActive = showCreatorsRow || uiState.selectedWriterFilter != null || uiState.selectedArtistFilter != null
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (creatorActive) Color(0xFF8430CE).copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (creatorActive) Color(0xFF8430CE).copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { showCreatorsRow = !showCreatorsRow }
+                                    ) {
+                                        Text(
+                                            text = "剧本/画师",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (creatorActive) Color(0xFF8430CE) else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
                             items(uiState.allBrands) { (brand, count) ->
                                 val selected = uiState.selectedBrandFilter == brand
                                 Surface(
@@ -662,6 +690,56 @@ fun LibraryScreen(
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Writer & Artist Creator Filter Chips
+                    val expandCreators = showCreatorsRow || uiState.selectedWriterFilter != null || uiState.selectedArtistFilter != null
+                    AnimatedVisibility(visible = expandCreators && (uiState.allWriters.isNotEmpty() || uiState.allArtists.isNotEmpty())) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) {
+                            items(uiState.allWriters.take(12), key = { "w_${it.first}" }) { (writer, count) ->
+                                val selected = uiState.selectedWriterFilter == writer
+                                val accent = Color(0xFF8430CE)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) accent.copy(alpha = 0.18f) else accent.copy(alpha = 0.08f),
+                                    border = if (selected) BorderStroke(1.dp, accent.copy(alpha = 0.5f)) else null,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onWriterFilterChange(writer) }
+                                ) {
+                                    Text(
+                                        text = "剧本·$writer ($count)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = accent,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                            items(uiState.allArtists.take(12), key = { "a_${it.first}" }) { (artist, count) ->
+                                val selected = uiState.selectedArtistFilter == artist
+                                val accent = Color(0xFFE91E63)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) accent.copy(alpha = 0.18f) else accent.copy(alpha = 0.08f),
+                                    border = if (selected) BorderStroke(1.dp, accent.copy(alpha = 0.5f)) else null,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onArtistFilterChange(artist) }
+                                ) {
+                                    Text(
+                                        text = "画师·$artist ($count)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = accent,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                     )
                                 }
                             }

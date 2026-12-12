@@ -1,5 +1,6 @@
 package com.gallog.app.ui.components
 
+import com.gallog.app.data.AnnualReportData
 import com.gallog.app.data.CharacterRoute
 import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
@@ -466,6 +467,474 @@ object ShareCardGenerator {
 
                 withContext(Dispatchers.IO) {
                     writePng(outputDir, image, "GalLog_Recommend_$fileStamp.png")
+                }
+            } finally {
+                g.dispose()
+            }
+        }
+    }
+
+    /**
+     * Generates a 1080p Annual Wrapped Poster (年度总结海报) PNG file supporting both
+     * Dark Starlight ("暗夜星河") and Editorial Light ("纯净留白") visual themes.
+     */
+    suspend fun generateAnnualWrappedPoster(
+        report: AnnualReportData,
+        darkStyle: Boolean = true,
+        outputDir: File = AppPaths.postersCacheDir
+    ): Result<File> = runCatching {
+        require(report.totalGames > 0) { "该年份暂无游玩记录，可切换其他年份或「全生涯总览」" }
+
+        val dateStr = SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
+        val fileStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+        val bitmapMap = coroutineScope {
+            val urls = linkedSetOf<String>()
+            report.topGameOfTheYear?.coverUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { urls.add(it) }
+            report.topGamesGrid.take(5).forEach { g ->
+                g.coverUrl.trim().takeIf { it.isNotEmpty() }?.let { urls.add(it) }
+            }
+            report.favoriteCharacters.take(4).forEach { (_, ch) ->
+                ch.avatarUrl.trim().takeIf { it.isNotEmpty() }?.let { urls.add(it) }
+            }
+            urls.map { u ->
+                async(Dispatchers.IO) {
+                    val bmp = withTimeoutOrNull(4_500L) {
+                        DesktopImageLoader.loadBufferedImage(u)
+                    }
+                    if (bmp != null) u to bmp else null
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
+
+        withContext(Dispatchers.Default) {
+            val width = 1080
+            val margin = 44f
+            val cardW = width - margin * 2f // 992
+            val innerPad = 32f
+            val innerW = cardW - innerPad * 2f // 928
+            val sectionGap = 24f
+
+            val bgColor = if (darkStyle) Color(0x0F, 0x15, 0x26) else Color(0xF8, 0xF9, 0xFA)
+            val cardColor = if (darkStyle) Color(0x18, 0x20, 0x36) else Color.WHITE
+            val cardAltColor = if (darkStyle) Color(0x1E, 0x29, 0x44) else Color(0xF1, 0xF3, 0xF4)
+            val borderColor = if (darkStyle) Color(0x2A, 0x36, 0x56) else Color(0xDA, 0xDC, 0xE0)
+            val textPrimary = if (darkStyle) Color(0xF8, 0xFA, 0xFC) else Color(0x20, 0x21, 0x24)
+            val textSecondary = if (darkStyle) Color(0x94, 0xA3, 0xB8) else Color(0x5F, 0x63, 0x68)
+            val accentBlue = if (darkStyle) Color(0x60, 0xA5, 0xFA) else Color(0x1A, 0x73, 0xE8)
+            val accentGreen = if (darkStyle) Color(0x34, 0xD3, 0x99) else Color(0x1E, 0x8E, 0x3E)
+            val accentRose = if (darkStyle) Color(0xF4, 0x72, 0xB6) else Color(0xE9, 0x1E, 0x63)
+            val accentGold = if (darkStyle) Color(0xFB, 0xBF, 0x24) else Color(0xD9, 0x77, 0x06)
+            val accentPurple = if (darkStyle) Color(0xA7, 0x8B, 0xFA) else Color(0x84, 0x30, 0xCE)
+
+            val heroH = 316f
+            val kpiSectionH = 292f
+            val goty = report.topGameOfTheYear
+
+            val measureImg = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
+            val measureG = createHiResGraphics(measureImg)
+            val reviewFont = font(22f, bold = false)
+            val reviewFm = measureG.getFontMetrics(reviewFont)
+            val reviewLineH = reviewFm.height + 8f
+            val gotyReviewText = goty?.review?.trim().orEmpty()
+            val gotyReviewLines = if (gotyReviewText.isNotEmpty()) {
+                wrapText("“$gotyReviewText”", reviewFm, innerW - 210f, maxLines = 3)
+            } else {
+                emptyList()
+            }
+            measureG.dispose()
+
+            val gotyH = if (goty != null) {
+                val baseH = 352f
+                val extra = if (gotyReviewLines.isNotEmpty()) max(0f, gotyReviewLines.size * reviewLineH - 68f) else 0f
+                baseH + extra
+            } else {
+                0f
+            }
+            val monthlyH = 304f
+            val dnaH = 316f
+            val coverWallGames = report.topGamesGrid.take(5)
+            val coverWallH = if (coverWallGames.size >= 2) 348f else 0f
+            val favChars = report.favoriteCharacters.take(4)
+            val favWallH = if (favChars.isNotEmpty()) 258f else 0f
+            val footerH = 104f
+
+            var totalHeightFloat = 44f + heroH + sectionGap + kpiSectionH + sectionGap
+            if (gotyH > 0f) totalHeightFloat += gotyH + sectionGap
+            totalHeightFloat += monthlyH + sectionGap + dnaH + sectionGap
+            if (coverWallH > 0f) totalHeightFloat += coverWallH + sectionGap
+            if (favWallH > 0f) totalHeightFloat += favWallH + sectionGap
+            totalHeightFloat += footerH
+
+            val totalHeight = totalHeightFloat.roundToInt().coerceAtLeast(1200)
+            val image = BufferedImage(width, totalHeight, BufferedImage.TYPE_INT_ARGB)
+            val g = createHiResGraphics(image)
+            try {
+                g.color = bgColor
+                g.fillRect(0, 0, width, totalHeight)
+                drawGoogleAccentBar(g, width.toFloat(), 14f)
+
+                if (darkStyle) {
+                    g.color = Color(0x60, 0xA5, 0xFA, 24)
+                    g.fill(Ellipse2D.Float(width - 340f, -80f, 440f, 440f))
+                    g.color = Color(0xA7, 0x8B, 0xFA, 20)
+                    g.fill(Ellipse2D.Float(-70f, 160f, 360f, 360f))
+                }
+
+                fun drawPanel(x: Float, py: Float, w: Float, h: Float, radius: Float = 28f, bg: Color = cardColor) {
+                    val r = RoundRectangle2D.Float(x, py, w, h, radius, radius)
+                    g.color = bg
+                    g.fill(r)
+                    g.color = borderColor
+                    g.stroke = BasicStroke(2f)
+                    g.draw(r)
+                }
+
+                var y = 44f
+
+                // ===== 1. HERO BANNER =====
+                drawPanel(margin, y, cardW, heroH, 32f)
+                val tagText = "GALLOG · ${report.periodTag}"
+                g.font = font(21f, bold = true)
+                val tagW = g.fontMetrics.stringWidth(tagText) + 34f
+                g.color = if (darkStyle) Color(0x60, 0xA5, 0xFA, 44) else Color(0xE8, 0xF0, 0xFE)
+                g.fill(RoundRectangle2D.Float(margin + innerPad, y + 30f, tagW, 40f, 20f, 20f))
+                g.color = accentBlue
+                g.drawString(tagText, margin + innerPad + 17f, y + 57f)
+
+                g.font = font(44f, bold = true)
+                g.color = textPrimary
+                val heroTitle = "${report.nickname} 的 ${report.periodTitle}"
+                g.drawString(ellipsize(heroTitle, g.fontMetrics, innerW), margin + innerPad, y + 132f)
+
+                // Player Persona Highlight Strip
+                val pLeft = margin + innerPad
+                val pTop = y + 162f
+                val pH = heroH - 190f
+                g.color = cardAltColor
+                g.fill(RoundRectangle2D.Float(pLeft, pTop, innerW, pH, 20f, 20f))
+                g.color = accentGold
+                g.fill(RoundRectangle2D.Float(pLeft, pTop, 8f, pH, 4f, 4f))
+
+                g.font = font(26f, bold = true)
+                g.color = accentGold
+                g.drawString("✦ 年度玩家人格：${report.playerPersonaTitle}", pLeft + 28f, pTop + 48f)
+                g.font = font(22f, bold = false)
+                g.color = textSecondary
+                g.drawString(ellipsize(report.playerPersonaSubtitle, g.fontMetrics, innerW - 44f), pLeft + 28f, pTop + 92f)
+                y += heroH + sectionGap
+
+                // ===== 2. 4-TILE KPI SHOWCASE =====
+                val tileGap = 18f
+                val tileW = (cardW - tileGap) / 2f
+                val tileH = (kpiSectionH - tileGap) / 2f
+                val avgStr = if (report.averageRating > 0.0) String.format(Locale.US, "均分 ★%.1f", report.averageRating) else "尚无评分"
+                val kpis = listOf(
+                    Triple("活跃 / 收录作品", "${report.totalGames} 部", avgStr to accentBlue),
+                    Triple("通关 / 制霸作品", "${report.clearedGamesCount} 部", "其中全线制霸 ${report.allClearGamesCount} 部" to accentGreen),
+                    Triple("攻略角色剧情线", "${report.clearedRoutesCount} 条", "本命收藏 ${report.favoriteCharacters.size} 位" to accentRose),
+                    Triple("累计推图时长", String.format(Locale.US, "%.1f h", report.totalHours), (report.peakMonth?.let { "巅峰月 ${it.first}" } ?: "持续记录中") to accentGold)
+                )
+                kpis.forEachIndexed { idx, (label, bigVal, subPair) ->
+                    val col = idx % 2
+                    val row = idx / 2
+                    val tx = margin + col * (tileW + tileGap)
+                    val ty = y + row * (tileH + tileGap)
+                    drawPanel(tx, ty, tileW, tileH, 24f)
+                    g.color = subPair.second
+                    g.fill(Ellipse2D.Float(tx + 27f, ty + 31f, 14f, 14f))
+                    g.font = font(21f, bold = false)
+                    g.color = textSecondary
+                    g.drawString(label, tx + 52f, ty + 46f)
+
+                    g.font = font(42f, bold = true)
+                    g.color = textPrimary
+                    g.drawString(bigVal, tx + 28f, ty + 102f)
+
+                    g.font = font(19f, bold = false)
+                    g.color = subPair.second
+                    g.drawString(subPair.first, tx + 28f, ty + tileH - 16f)
+                }
+                y += kpiSectionH + sectionGap
+
+                // ===== 3. GOTY SPOTLIGHT =====
+                if (goty != null) {
+                    drawPanel(margin, y, cardW, gotyH, 28f)
+                    val gx = margin + innerPad
+                    val gy = y + 28f
+
+                    val gotyBadge = if (report.year > 0) "🏆 ${report.year} 年度最佳作品 (GOTY)" else "🏆 生涯最爱作品 (Best Pick)"
+                    g.font = font(22f, bold = true)
+                    g.color = accentGold
+                    g.drawString(gotyBadge, gx, gy + 26f)
+
+                    val coverTop = gy + 48f
+                    val cW = 172f
+                    val cH = 238f
+                    val coverBmp = bitmapMap[goty.coverUrl.trim()]
+                    if (coverBmp != null) {
+                        drawRoundedCroppedImage(g, coverBmp, gx, coverTop, cW, cH, 18f, alignTop = false)
+                    } else {
+                        g.color = cardAltColor
+                        g.fill(RoundRectangle2D.Float(gx, coverTop, cW, cH, 18f, 18f))
+                        g.font = font(42f, bold = true)
+                        g.color = accentBlue
+                        drawCenteredText(g, goty.title.take(2), gx + cW / 2f, coverTop + cH / 2f)
+                    }
+                    g.color = borderColor
+                    g.stroke = BasicStroke(2f)
+                    g.draw(RoundRectangle2D.Float(gx, coverTop, cW, cH, 18f, 18f))
+
+                    val infoX = gx + cW + 28f
+                    val infoW = innerW - cW - 28f
+                    var iy = coverTop + 34f
+                    g.font = font(34f, bold = true)
+                    g.color = textPrimary
+                    g.drawString(ellipsize(goty.title, g.fontMetrics, infoW), infoX, iy)
+                    iy += 38f
+
+                    val creatorMeta = buildList {
+                        if (goty.brand.isNotBlank()) add(goty.brand)
+                        if (goty.writers.isNotEmpty()) add("剧本: ${goty.writers.take(2).joinToString("/")}")
+                        if (goty.artists.isNotEmpty()) add("画师: ${goty.artists.take(2).joinToString("/")}")
+                    }.joinToString(" · ")
+                    if (creatorMeta.isNotBlank()) {
+                        g.font = font(21f, bold = false)
+                        g.color = textSecondary
+                        g.drawString(ellipsize(creatorMeta, g.fontMetrics, infoW), infoX, iy)
+                        iy += 36f
+                    }
+
+                    val scoreStr = if (goty.rating > 0f) String.format(Locale.US, "★ %.1f / 10", goty.rating) else goty.status.label
+                    g.font = font(23f, bold = true)
+                    val sw = g.fontMetrics.stringWidth(scoreStr) + 32f
+                    g.color = if (darkStyle) Color(0xFB, 0xBF, 0x24, 42) else Color(0xFE, 0xF7, 0xE0)
+                    g.fill(RoundRectangle2D.Float(infoX, iy - 22f, sw, 44f, 12f, 12f))
+                    g.color = accentGold
+                    g.drawString(scoreStr, infoX + 16f, iy + 8f)
+
+                    val hoursStr = String.format(Locale.US, "%.1f 小时 · %s", goty.playHours, goty.status.label)
+                    g.font = font(21f, bold = false)
+                    g.color = accentBlue
+                    g.drawString(ellipsize(hoursStr, g.fontMetrics, infoW - sw - 16f), infoX + sw + 16f, iy + 8f)
+                    iy += 46f
+
+                    if (gotyReviewLines.isNotEmpty()) {
+                        g.font = reviewFont
+                        g.color = textSecondary
+                        var ry = iy + 10f
+                        gotyReviewLines.forEach { line ->
+                            g.drawString(line, infoX, ry)
+                            ry += reviewLineH
+                        }
+                    } else if (goty.tags.isNotEmpty()) {
+                        g.font = font(21f, bold = false)
+                        g.color = textSecondary
+                        g.drawString(
+                            ellipsize(goty.tags.take(5).joinToString("  ") { "#$it" }, g.fontMetrics, infoW),
+                            infoX,
+                            iy + 12f
+                        )
+                    }
+                    y += gotyH + sectionGap
+                }
+
+                // ===== 4. 12-MONTH RHYTHM BAR CHART =====
+                drawPanel(margin, y, cardW, monthlyH, 28f)
+                val mx = margin + innerPad
+                g.font = font(25f, bold = true)
+                g.color = textPrimary
+                g.drawString("12 个月游玩活跃节律", mx, y + 52f)
+
+                report.peakMonth?.let { (pm, pc) ->
+                    val peakLabel = "巅峰月份：$pm ($pc)"
+                    g.font = font(20f, bold = true)
+                    val pw = g.fontMetrics.stringWidth(peakLabel) + 28f
+                    g.color = if (darkStyle) Color(0xFB, 0xBF, 0x24, 42) else Color(0xFE, 0xF7, 0xE0)
+                    g.fill(RoundRectangle2D.Float(margin + cardW - innerPad - pw, y + 26f, pw, 34f, 14f, 14f))
+                    g.color = accentGold
+                    g.drawString(peakLabel, margin + cardW - innerPad - pw + 14f, y + 50f)
+                }
+
+                val maxMonthVal = max(1, report.monthlyActivity.maxOfOrNull { it.second } ?: 1)
+                val chartTop = y + 96f
+                val chartBottom = y + monthlyH - 54f
+                val chartH = chartBottom - chartTop
+                val colW = innerW / 12f
+                val barW = colW * 0.52f
+                val peakVal = report.peakMonth?.second ?: -1
+
+                report.monthlyActivity.forEachIndexed { idx, (mLabel, count) ->
+                    val cx = mx + colW * idx + colW / 2f
+                    val bh = if (count > 0) max(14f, chartH * (count.toFloat() / maxMonthVal)) else 8f
+                    val isPeak = count > 0 && count == peakVal
+                    g.color = when {
+                        isPeak -> accentGold
+                        count > 0 -> accentBlue
+                        else -> if (darkStyle) Color(0x25, 0x31, 0x4F) else Color(0xE8, 0xEA, 0xED)
+                    }
+                    g.fill(RoundRectangle2D.Float(cx - barW / 2f, chartBottom - bh, barW, bh, 8f, 8f))
+                    if (count > 0) {
+                        g.font = font(18f, bold = true)
+                        g.color = if (isPeak) accentGold else textSecondary
+                        val txt = count.toString()
+                        g.drawString(txt, cx - g.fontMetrics.stringWidth(txt) / 2f, chartBottom - bh - 10f)
+                    }
+                    g.font = font(18f, bold = false)
+                    g.color = if (isPeak) textPrimary else textSecondary
+                    val mNum = mLabel.removeSuffix("月")
+                    g.drawString(mNum, cx - g.fontMetrics.stringWidth(mNum) / 2f, chartBottom + 28f)
+                }
+                y += monthlyH + sectionGap
+
+                // ===== 5. CREATOR & TASTE DNA (2x2) =====
+                drawPanel(margin, y, cardW, dnaH, 28f)
+                g.font = font(25f, bold = true)
+                g.color = textPrimary
+                g.drawString("年度创作者偏好与题材 DNA", margin + innerPad, y + 50f)
+
+                val dnaCellGap = 16f
+                val dnaCellW = (innerW - dnaCellGap) / 2f
+                val dnaCellH = 98f
+                val dnaItems = listOf(
+                    Triple("最爱社团", report.topBrand?.first ?: "暂无社团记录", (report.topBrand?.let { "${it.second} 部作品" } ?: "编辑作品即可统计") to accentBlue),
+                    Triple("最爱剧本家", report.topWriter?.first ?: "暂无剧本家记录", (report.topWriter?.let { "${it.second} 部作品" } ?: "联网补全自动抓取") to accentPurple),
+                    Triple("最爱画师 / 原画", report.topArtist?.first ?: "暂无画师记录", (report.topArtist?.let { "${it.second} 部作品" } ?: "联网补全自动抓取") to accentRose),
+                    Triple(
+                        "年度题材关键词",
+                        report.topTags.take(3).joinToString(" · ") { "#${it.first}" }.ifBlank { "暂无标签" },
+                        (report.topTags.firstOrNull()?.let { "最常出现：#${it.first} (${it.second})" } ?: "添加标签解锁画像") to accentGreen
+                    )
+                )
+                dnaItems.forEachIndexed { idx, (label, mainVal, subPair) ->
+                    val col = idx % 2
+                    val row = idx / 2
+                    val dx = margin + innerPad + col * (dnaCellW + dnaCellGap)
+                    val dy = y + 74f + row * (dnaCellH + dnaCellGap)
+                    g.color = cardAltColor
+                    g.fill(RoundRectangle2D.Float(dx, dy, dnaCellW, dnaCellH, 18f, 18f))
+                    g.color = subPair.second
+                    g.fill(RoundRectangle2D.Float(dx, dy + 16f, 6f, dnaCellH - 32f, 3f, 3f))
+
+                    g.font = font(18f, bold = false)
+                    g.color = subPair.second
+                    g.drawString(label, dx + 22f, dy + 30f)
+
+                    g.font = font(25f, bold = true)
+                    g.color = textPrimary
+                    g.drawString(ellipsize(mainVal, g.fontMetrics, dnaCellW - 36f), dx + 22f, dy + 64f)
+
+                    g.font = font(17f, bold = false)
+                    g.color = textSecondary
+                    g.drawString(ellipsize(subPair.first, g.fontMetrics, dnaCellW - 36f), dx + 22f, dy + 88f)
+                }
+                y += dnaH + sectionGap
+
+                // ===== 6. TOP COVERS MEMORY STRIP =====
+                if (coverWallH > 0f) {
+                    drawPanel(margin, y, cardW, coverWallH, 28f)
+                    g.font = font(25f, bold = true)
+                    g.color = textPrimary
+                    g.drawString("年度高光封面墙", margin + innerPad, y + 50f)
+
+                    val slotGap = 16f
+                    val count = coverWallGames.size
+                    val slotW = ((innerW - slotGap * (count - 1)) / count).coerceAtMost(182f)
+                    val slotH = 226f
+                    val totalStripW = slotW * count + slotGap * (count - 1)
+                    val startX = margin + innerPad + (innerW - totalStripW) / 2f
+                    val stripTop = y + 74f
+
+                    coverWallGames.forEachIndexed { idx, gm ->
+                        val cx = startX + idx * (slotW + slotGap)
+                        val bmp = bitmapMap[gm.coverUrl.trim()]
+                        if (bmp != null) {
+                            drawRoundedCroppedImage(g, bmp, cx, stripTop, slotW, slotH, 14f, alignTop = false)
+                        } else {
+                            g.color = cardAltColor
+                            g.fill(RoundRectangle2D.Float(cx, stripTop, slotW, slotH, 14f, 14f))
+                            g.font = font(28f, bold = true)
+                            g.color = accentBlue
+                            drawCenteredText(g, gm.title.take(2), cx + slotW / 2f, stripTop + slotH / 2f)
+                        }
+                        g.color = borderColor
+                        g.stroke = BasicStroke(1.8f)
+                        g.draw(RoundRectangle2D.Float(cx, stripTop, slotW, slotH, 14f, 14f))
+
+                        if (gm.rating > 0f) {
+                            val rBadge = String.format(Locale.US, "★%.1f", gm.rating)
+                            g.font = font(17f, bold = true)
+                            val rw = g.fontMetrics.stringWidth(rBadge) + 16f
+                            g.color = Color(0x0F, 0x15, 0x26, 195)
+                            g.fill(RoundRectangle2D.Float(cx + slotW - rw - 6f, stripTop + 6f, rw, 28f, 8f, 8f))
+                            g.color = Color(0xFB, 0xBF, 0x24)
+                            g.drawString(rBadge, cx + slotW - rw + 2f, stripTop + 26f)
+                        }
+
+                        g.font = font(18f, bold = false)
+                        g.color = textPrimary
+                        val lbl = ellipsize(gm.title, g.fontMetrics, slotW)
+                        g.drawString(lbl, cx + (slotW - g.fontMetrics.stringWidth(lbl)) / 2f, stripTop + slotH + 28f)
+                    }
+                    y += coverWallH + sectionGap
+                }
+
+                // ===== 7. FAVORITE CHARACTERS WALL =====
+                if (favWallH > 0f) {
+                    drawPanel(margin, y, cardW, favWallH, 28f)
+                    g.font = font(25f, bold = true)
+                    g.color = textPrimary
+                    g.drawString("💖 年度心动本命角色", margin + innerPad, y + 50f)
+
+                    val slotW = innerW / favChars.size
+                    val avSize = 108f
+                    val avTop = y + 76f
+                    favChars.forEachIndexed { idx, (gameTitle, ch) ->
+                        val centerX = margin + innerPad + slotW * idx + slotW / 2f
+                        val avLeft = centerX - avSize / 2f
+                        val avBmp = bitmapMap[ch.avatarUrl.trim()]
+                        if (avBmp != null) {
+                            drawRoundedCroppedImage(g, avBmp, avLeft, avTop, avSize, avSize, avSize, alignTop = true)
+                        } else {
+                            g.color = if (darkStyle) Color(0xF4, 0x72, 0xB6, 48) else Color(0xFC, 0xE4, 0xEC)
+                            g.fill(Ellipse2D.Float(avLeft, avTop, avSize, avSize))
+                            g.font = font(32f, bold = true)
+                            g.color = accentRose
+                            drawCenteredText(g, ch.name.take(1), centerX, avTop + avSize / 2f)
+                        }
+                        g.color = accentRose
+                        g.stroke = BasicStroke(3f)
+                        g.draw(Ellipse2D.Float(avLeft, avTop, avSize, avSize))
+
+                        g.font = font(21f, bold = true)
+                        g.color = textPrimary
+                        val cName = ellipsize(ch.name, g.fontMetrics, slotW - 18f)
+                        g.drawString(cName, centerX - g.fontMetrics.stringWidth(cName) / 2f, avTop + avSize + 30f)
+
+                        g.font = font(17f, bold = false)
+                        g.color = textSecondary
+                        val gTitle = ellipsize(gameTitle, g.fontMetrics, slotW - 18f)
+                        g.drawString(gTitle, centerX - g.fontMetrics.stringWidth(gTitle) / 2f, avTop + avSize + 56f)
+                    }
+                }
+
+                // ===== FOOTER =====
+                val footerY = totalHeight - 40f
+                val dotGap = 18f
+                val dotsStartX = width / 2f - (googleColors.size - 1) * dotGap / 2f
+                googleColors.forEachIndexed { idx, c ->
+                    g.color = c
+                    val cx = dotsStartX + idx * dotGap
+                    g.fill(Ellipse2D.Float(cx - 5f, footerY - 35f, 10f, 10f))
+                }
+                g.font = font(21f, bold = false)
+                g.color = textSecondary
+                val footerText = "GalLog v1.4.3 · 铭记每一段心动的物语 · $dateStr"
+                g.drawString(footerText, (width - g.fontMetrics.stringWidth(footerText)) / 2f, footerY + 8f)
+
+                val yearSuffix = if (report.year > 0) report.year.toString() else "AllTime"
+                withContext(Dispatchers.IO) {
+                    writePng(outputDir, image, "GalLog_Wrapped_${yearSuffix}_$fileStamp.png")
                 }
             } finally {
                 g.dispose()

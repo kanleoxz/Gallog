@@ -72,7 +72,8 @@ fun AddGameDialog(
     onDismiss: () -> Unit,
     onSearchOnline: (String, DataSourceMode) -> Unit,
     onSelectCandidate: (SearchCandidate) -> Unit,
-    onAddManual: (String, String, List<String>) -> Unit
+    onAddManual: (String, String, List<String>) -> Unit,
+    onOpenAccountImport: () -> Unit = {}
 ) {
     var activeTab by remember { mutableIntStateOf(0) }
     var keyword by remember { mutableStateOf("") }
@@ -95,12 +96,23 @@ fun AddGameDialog(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
-                Text(
-                    text = "添加 Galgame 作品",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "添加 Galgame 作品",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    TextButton(onClick = onOpenAccountImport) {
+                        Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("账号批量导入", fontSize = 12.sp)
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(12.dp))
 

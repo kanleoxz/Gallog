@@ -296,6 +296,8 @@ class ScraperService(
         var originalTitle = candidate.originalTitle
         var coverUrl = normalizeImageUrl(candidate.coverUrl, domain)
         var brand = ""
+        val writers = mutableListOf<String>()
+        val artists = mutableListOf<String>()
         var releaseDate = ""
         var summary = ""
         val tags = mutableListOf<String>()
@@ -344,6 +346,12 @@ class ScraperService(
                                 key.contains("品牌") || key.contains("会社") || key.contains("制作") -> {
                                     if (brand.isBlank()) brand = value
                                 }
+                                key.contains("剧本") || key.contains("脚本") || key.contains("シナリオ") -> {
+                                    writers.addAll(GameDomainLogic.parseCreatorList(value))
+                                }
+                                key.contains("原画") || key.contains("画师") || key.contains("人设") || key.contains("角色设计") -> {
+                                    artists.addAll(GameDomainLogic.parseCreatorList(value))
+                                }
                                 key.contains("发售") || key.contains("发行") -> {
                                     if (releaseDate.isBlank()) {
                                         releaseDate = Regex("\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}")
@@ -366,6 +374,14 @@ class ScraperService(
                                         brand = line.substringAfter("：", line.substringAfter(":", "")).trim()
                                             .split(" ", "/", "、").firstOrNull().orEmpty()
                                     }
+                                }
+                                line.contains("剧本") || line.contains("脚本") -> {
+                                    val v = line.substringAfter("：", line.substringAfter(":", "")).trim()
+                                    writers.addAll(GameDomainLogic.parseCreatorList(v))
+                                }
+                                line.contains("原画") || line.contains("画师") -> {
+                                    val v = line.substringAfter("：", line.substringAfter(":", "")).trim()
+                                    artists.addAll(GameDomainLogic.parseCreatorList(v))
                                 }
                                 line.contains("发售") || line.contains("发行") -> {
                                     if (releaseDate.isBlank()) {
@@ -425,6 +441,8 @@ class ScraperService(
             originalTitle = originalTitle,
             coverUrl = coverUrl,
             brand = brand,
+            writers = writers.distinctBy { it.lowercase() }.take(8),
+            artists = artists.distinctBy { it.lowercase() }.take(8),
             releaseDate = releaseDate,
             summary = summary,
             tags = tags.take(8),
@@ -531,6 +549,8 @@ class ScraperService(
         var originalTitle = candidate.originalTitle
         var coverUrl = normalizeImageUrl(candidate.coverUrl, "https://bgm.tv")
         var brand = ""
+        val writers = mutableListOf<String>()
+        val artists = mutableListOf<String>()
         var releaseDate = ""
         var summary = ""
         var isAdult: Boolean? = candidate.isAdult
@@ -575,14 +595,23 @@ class ScraperService(
                         for (item in infobox) {
                             val kv = item.asObjectOrNull() ?: continue
                             val key = kv["key"].asStringOrEmpty()
-                            if (key in listOf("开发", "开发商", "发行", "制作", "品牌")) {
-                                val valueEl = kv["value"]
-                                val extracted = when (valueEl) {
-                                    is JsonArray -> valueEl.firstOrNull().asObjectOrNull()?.get("v").asStringOrEmpty()
-                                    else -> valueEl.asStringOrEmpty()
+                            val valueEl = kv["value"]
+                            val extractedValues = when (valueEl) {
+                                is JsonArray -> valueEl.mapNotNull { el ->
+                                    el.asObjectOrNull()?.get("v").asStringOrEmpty().takeIf { it.isNotBlank() }
                                 }
-                                if (extracted.isNotBlank() && brand.isBlank()) {
-                                    brand = extracted
+                                else -> listOfNotNull(valueEl.asStringOrEmpty().takeIf { it.isNotBlank() })
+                            }
+                            if (extractedValues.isEmpty()) continue
+                            when (key) {
+                                "开发", "开发商", "发行", "制作", "品牌" -> {
+                                    if (brand.isBlank()) brand = extractedValues.first()
+                                }
+                                "剧本", "脚本", "系列构成", "主剧本", "故事" -> {
+                                    extractedValues.forEach { writers.addAll(GameDomainLogic.parseCreatorList(it)) }
+                                }
+                                "原画", "人物设定", "角色设计", "人设", "美工", "插画", "画师", "SD原画" -> {
+                                    extractedValues.forEach { artists.addAll(GameDomainLogic.parseCreatorList(it)) }
                                 }
                             }
                         }
@@ -667,6 +696,8 @@ class ScraperService(
             coverUrl = coverUrl,
             isAdult = isAdult,
             brand = brand,
+            writers = writers.distinctBy { it.lowercase() }.take(8),
+            artists = artists.distinctBy { it.lowercase() }.take(8),
             releaseDate = releaseDate,
             summary = summary,
             tags = finalTags,
@@ -790,6 +821,9 @@ class ScraperService(
             else -> base.summary
         }
 
+        val mergedWriters = base.writers.ifEmpty { enriched.writers }
+        val mergedArtists = base.artists.ifEmpty { enriched.artists }
+
         val addedCharsOrArt = (base.characters.isEmpty() && enriched.characters.isNotEmpty()) ||
             (mergedCharacters.size > base.characters.size) ||
             (base.coverUrl.isBlank() && enriched.coverUrl.isNotBlank()) ||
@@ -797,6 +831,8 @@ class ScraperService(
             (mergedIsAdult != base.isAdult) ||
             (mergedSummary != base.summary) ||
             (mergedTags != base.tags) ||
+            (mergedWriters != base.writers) ||
+            (mergedArtists != base.artists) ||
             (finalTitle != base.title) ||
             (finalOriginalTitle != base.originalTitle) ||
             (mergedCharacters != base.characters)
@@ -813,6 +849,8 @@ class ScraperService(
             isAdult = mergedIsAdult,
             originalTitle = finalOriginalTitle,
             brand = base.brand.ifBlank { enriched.brand },
+            writers = mergedWriters,
+            artists = mergedArtists,
             releaseDate = base.releaseDate.ifBlank { enriched.releaseDate },
             summary = mergedSummary,
             tags = mergedTags,
@@ -1030,6 +1068,8 @@ class ScraperService(
         var screenshots = emptyList<String>()
         var isAdult: Boolean? = candidate.isAdult
         var brand = ""
+        var writers = emptyList<String>()
+        var artists = emptyList<String>()
         var releaseDate = ""
         var summary = ""
         var tags = emptyList<String>()
@@ -1042,7 +1082,7 @@ class ScraperService(
                     add(JsonPrimitive("="))
                     add(JsonPrimitive(vnId))
                 })
-                put("fields", "id,title,alttitle,titles.lang,titles.title,titles.official,titles.main,released,description,image.url,developers.name,tags.name,tags.rating,tags.spoiler,tags.category,screenshots.url,screenshots.thumbnail,screenshots.sexual")
+                put("fields", "id,title,alttitle,titles.lang,titles.title,titles.official,titles.main,released,description,image.url,developers.name,staff.role,staff.name,staff.original,tags.name,tags.rating,tags.spoiler,tags.category,screenshots.url,screenshots.thumbnail,screenshots.sexual")
             }.toString()
 
             val vnReq = Request.Builder()
@@ -1067,6 +1107,9 @@ class ScraperService(
                         isAdult = detectVndbAdult(obj) ?: isAdult
                         releaseDate = obj["released"].asStringOrEmpty()
                         brand = obj["developers"].asArrayOrNull()?.firstOrNull().asObjectOrNull()?.get("name").asStringOrEmpty()
+                        val (parsedWriters, parsedArtists) = extractVndbCreators(obj)
+                        writers = parsedWriters
+                        artists = parsedArtists
                         summary = stripVndbBbCodeAndSpoilers(obj["description"].asStringOrEmpty())
                         tags = extractVndbChineseTags(obj)
                     }
@@ -1185,6 +1228,8 @@ class ScraperService(
             screenshots = screenshots,
             isAdult = isAdult,
             brand = brand,
+            writers = writers,
+            artists = artists,
             releaseDate = releaseDate,
             summary = summary,
             tags = tags,
@@ -1192,6 +1237,23 @@ class ScraperService(
             sourceUrl = "https://vndb.org/$vnId",
             characters = characters
         )
+    }
+
+    private fun extractVndbCreators(obj: JsonObject): Pair<List<String>, List<String>> {
+        val staffArr = obj["staff"].asArrayOrNull() ?: return emptyList<String>() to emptyList()
+        val writers = mutableListOf<String>()
+        val artists = mutableListOf<String>()
+        for (el in staffArr) {
+            val s = el.asObjectOrNull() ?: continue
+            val role = s["role"].asStringOrEmpty().lowercase()
+            val displayName = s["original"].asStringOrEmpty().ifBlank { s["name"].asStringOrEmpty() }.trim()
+            if (displayName.isBlank()) continue
+            when (role) {
+                "scenario" -> writers.add(displayName)
+                "art", "chardesign" -> artists.add(displayName)
+            }
+        }
+        return writers.distinctBy { it.lowercase() }.take(8) to artists.distinctBy { it.lowercase() }.take(8)
     }
 
     // ==================== Chinese Bio / Summary Localization ====================

@@ -133,16 +133,32 @@ class LocalRepository(private val storageDir: File) {
                 } else {
                     game.isAdult
                 }
+                val newWriters = if (game.writers.isEmpty() && ref.writers.isNotEmpty()) {
+                    changed = true
+                    ref.writers
+                } else {
+                    game.writers
+                }
+                val newArtists = if (game.artists.isEmpty() && ref.artists.isNotEmpty()) {
+                    changed = true
+                    ref.artists
+                } else {
+                    game.artists
+                }
 
                 if (newCover != game.coverUrl ||
                     newChars != game.characters ||
                     newShots != game.screenshots ||
-                    newIsAdult != game.isAdult
+                    newIsAdult != game.isAdult ||
+                    newWriters != game.writers ||
+                    newArtists != game.artists
                 ) {
                     game.copy(
                         coverUrl = newCover,
                         screenshots = newShots,
                         isAdult = newIsAdult,
+                        writers = newWriters,
+                        artists = newArtists,
                         characters = newChars
                     )
                 } else {
@@ -188,12 +204,14 @@ class LocalRepository(private val storageDir: File) {
     fun exportCsv(games: List<GameEntry>): String {
         val sb = StringBuilder()
         sb.append('\uFEFF') // UTF-8 BOM for Excel compatibility
-        sb.appendLine("游戏名称,原名,开发社团,发售日期,状态,综合评分,剧情,画风,音乐,人设,游玩时长(h),已通线路,总线路数,标签,通关日期,数据来源,个人评价")
+        sb.appendLine("游戏名称,原名,开发社团,剧本家,画师,发售日期,状态,综合评分,剧情,画风,音乐,人设,游玩时长(h),已通线路,总线路数,标签,通关日期,数据来源,个人评价")
         for (g in games) {
             val row = listOf(
                 g.title,
                 g.originalTitle,
                 g.brand,
+                g.writers.joinToString("/"),
+                g.artists.joinToString("/"),
                 g.releaseDate,
                 g.status.label,
                 if (g.rating > 0f) String.format(Locale.US, "%.1f", g.rating) else "",
@@ -240,6 +258,8 @@ class LocalRepository(private val storageDir: File) {
                 ),
                 isAdult = true,
                 brand = "sprite",
+                writers = listOf("木绪なち", "渡边僚一", "陆奥龙介"),
+                artists = listOf("铃森"),
                 releaseDate = "2014-11-28",
                 summary = "在人类可以自由翱翔于天空的群岛世界，少年日向晶也与少女们围绕天空竞技「Flying Circus」展开的热血与青春物语。",
                 tags = listOf("热血", "青春", "校园", "纯爱"),
@@ -437,6 +457,8 @@ class LocalRepository(private val storageDir: File) {
                 ),
                 isAdult = true,
                 brand = "Yuzusoft (柚子社)",
+                writers = listOf("天宫りつ", "濑尾顺", "保住圭"),
+                artists = listOf("むりりん", "こぶいち"),
                 releaseDate = "2016-07-29",
                 summary = "在深山温泉乡「穗织」，主人公有地将臣因拔出神刀「丛雨丸」而被迫迎娶巫女朝武芳乃，由此展开的奇幻恋爱日常。",
                 tags = listOf("废萌", "纯爱", "和风", "柚子社"),
@@ -574,6 +596,8 @@ class LocalRepository(private val storageDir: File) {
                 ),
                 isAdult = false,
                 brand = "Key",
+                writers = listOf("新岛夕", "魁", "ハサマ"),
+                artists = listOf("Na-Ga", "和泉つばす", "永山ゆうのん"),
                 releaseDate = "2020-06-26",
                 summary = "在濑户内海的离岛「鸟白岛」，为了整理祖母遗物而来的鹰原羽依里，度过了一个永生难忘的盛夏。",
                 tags = listOf("催泪", "夏日", "剧情作", "Key社"),

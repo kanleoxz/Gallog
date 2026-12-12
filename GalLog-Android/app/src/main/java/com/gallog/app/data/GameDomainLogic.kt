@@ -28,6 +28,39 @@ data class CalendarEvent(
 )
 
 /**
+ * Aggregated analytics snapshot powering the 1080p Annual Wrapped Poster (年度总结海报)
+ * and interactive year preview dialog across Android & Windows.
+ * Set [year] = 0 for an all-time lifetime career wrapped report.
+ */
+data class AnnualReportData(
+    val year: Int,
+    val nickname: String,
+    val totalGames: Int,
+    val clearedGamesCount: Int,
+    val allClearGamesCount: Int,
+    val clearedRoutesCount: Int,
+    val totalHours: Double,
+    val averageRating: Double,
+    val monthlyActivity: List<Pair<String, Int>>,
+    val peakMonth: Pair<String, Int>?,
+    val topGameOfTheYear: GameEntry?,
+    val topGamesGrid: List<GameEntry>,
+    val topBrand: Pair<String, Int>?,
+    val topWriter: Pair<String, Int>?,
+    val topArtist: Pair<String, Int>?,
+    val topTags: List<Pair<String, Int>>,
+    val favoriteCharacters: List<Pair<String, CharacterRoute>>,
+    val playerPersonaTitle: String,
+    val playerPersonaSubtitle: String
+) {
+    val periodTitle: String
+        get() = if (year > 0) "${year} 年度总结" else "全生涯推图总览"
+
+    val periodTag: String
+        get() = if (year > 0) "$year ANNUAL WRAPPED" else "ALL-TIME WRAPPED"
+}
+
+/**
  * Pure domain state transitions for game & route tracking, extracted for deterministic unit testing.
  */
 object GameDomainLogic {
@@ -420,5 +453,265 @@ object GameDomainLogic {
                     .thenBy { it.key.lowercase() }
             )
             .map { it.key to it.value }
+    }
+
+    /**
+     * Parses a comma / Chinese-comma / slash / dunhao delimited creator string (writers or artists)
+     * into a clean deduplicated list of names.
+     */
+    fun parseCreatorList(raw: String, maxCount: Int = 10): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return raw
+            .split(",", "，", "、", "/", "／", ";", "；", "\n")
+            .map { token ->
+                token
+                    .replace(Regex("[（(][^）)]{0,24}[）)]"), "")
+                    .trim()
+            }
+            .filter { it.isNotBlank() && it.length <= 40 }
+            .distinctBy { it.lowercase() }
+            .take(maxCount)
+    }
+
+    /**
+     * Extracts all distinct years present in gameplay dates (finish, start, route clear, sessions),
+     * always including [currentYear] and ordered newest first.
+     */
+    fun availableReportYears(games: List<GameEntry>, currentYear: Int): List<Int> {
+        val years = linkedSetOf(currentYear)
+        val yearRegex = Regex("^(\\d{4})-\\d{2}-\\d{2}$")
+        fun collect(dateStr: String) {
+            val y = yearRegex.matchEntire(dateStr.trim())?.groupValues?.get(1)?.toIntOrNull()
+            if (y != null && y in 1995..2100) years.add(y)
+        }
+        for (g in games) {
+            collect(g.finishDate)
+            collect(g.startDate)
+            g.characters.forEach { if (it.status == RouteStatus.CLEARED) collect(it.clearedDate) }
+            g.playSessions.forEach { collect(it.date) }
+        }
+        return years.sortedDescending()
+    }
+
+    /**
+     * Builds a deterministic [AnnualReportData] snapshot for a given [year] (or 0 for all-time).
+     */
+    fun buildAnnualReport(
+        games: List<GameEntry>,
+        year: Int,
+        nickname: String
+    ): AnnualReportData {
+        val yearPrefix = if (year > 0) "$year-" else ""
+
+        fun matchesYear(dateStr: String): Boolean {
+            val clean = dateStr.trim()
+            return if (year > 0) clean.startsWith(yearPrefix) else isoDateRegex.matches(clean)
+        }
+
+        val scopedGames = if (year <= 0) {
+            games
+        } else {
+            games.filter { g ->
+                matchesYear(g.finishDate) ||
+                    matchesYear(g.startDate) ||
+                    g.characters.any { it.status == RouteStatus.CLEARED && matchesYear(it.clearedDate) } ||
+                    g.playSessions.any { it.durationSeconds > 0L && matchesYear(it.date) }
+            }
+        }
+
+        val clearedGamesCount = if (year <= 0) {
+            scopedGames.count { it.status == GameStatus.CLEARED || it.status == GameStatus.ALL_CLEAR }
+        } else {
+            scopedGames.count { g ->
+                (g.status == GameStatus.CLEARED || g.status == GameStatus.ALL_CLEAR) &&
+                    (matchesYear(g.finishDate) ||
+                        g.finishDate.isBlank() ||
+                        g.characters.any { it.status == RouteStatus.CLEARED && matchesYear(it.clearedDate) })
+            }
+        }
+        val allClearGamesCount = scopedGames.count { it.status == GameStatus.ALL_CLEAR }
+
+        val clearedRoutesCount = scopedGames.sumOf { g ->
+            if (year <= 0) {
+                g.clearedRouteCount
+            } else {
+                val dated = g.characters.count { it.status == RouteStatus.CLEARED && matchesYear(it.clearedDate) }
+                if (dated > 0) {
+                    dated
+                } else if (matchesYear(g.finishDate)) {
+                    g.clearedRouteCount
+                } else {
+                    0
+                }
+            }
+        }
+
+        val totalHours = scopedGames.sumOf { g ->
+            if (year <= 0) {
+                g.playHours.toDouble()
+            } else {
+                val yearSessionsHours = g.playSessions
+                    .filter { it.durationSeconds > 0L && matchesYear(it.date) }
+                    .sumOf { it.durationSeconds } / 3600.0
+                when {
+                    yearSessionsHours > 0.0 && (matchesYear(g.finishDate) || matchesYear(g.startDate)) ->
+                        maxOf(yearSessionsHours, g.playHours.toDouble())
+                    yearSessionsHours > 0.0 -> yearSessionsHours
+                    else -> g.playHours.toDouble()
+                }
+            }
+        }
+
+        val rated = scopedGames.filter { it.rating > 0f }
+        val avgRating = if (rated.isEmpty()) 0.0 else rated.map { it.rating.toDouble() }.average()
+
+        val monthCounts = IntArray(12)
+        fun addMonthFromDate(dateStr: String) {
+            val clean = dateStr.trim()
+            if (!isoDateRegex.matches(clean)) return
+            if (year > 0 && !clean.startsWith(yearPrefix)) return
+            val month = clean.substring(5, 7).toIntOrNull() ?: return
+            if (month in 1..12) monthCounts[month - 1]++
+        }
+        for (g in scopedGames) {
+            addMonthFromDate(g.finishDate)
+            g.characters.forEach { ch ->
+                if (ch.status == RouteStatus.CLEARED) addMonthFromDate(ch.clearedDate)
+            }
+            val sessionDates = g.playSessions
+                .filter { it.durationSeconds > 0L && matchesYear(it.date) }
+                .map { it.date.trim() }
+                .distinct()
+            if (sessionDates.isNotEmpty()) {
+                sessionDates.forEach { addMonthFromDate(it) }
+            } else if (!matchesYear(g.finishDate) && g.characters.none { it.status == RouteStatus.CLEARED && matchesYear(it.clearedDate) }) {
+                addMonthFromDate(g.startDate)
+            }
+        }
+
+        val monthlyActivity = (1..12).map { m -> "${m}月" to monthCounts[m - 1] }
+        val peakMonth = monthlyActivity.maxByOrNull { it.second }?.takeIf { it.second > 0 }
+
+        val rankedGames = scopedGames.sortedWith(
+            compareByDescending<GameEntry> { it.rating }
+                .thenByDescending { if (it.status == GameStatus.ALL_CLEAR) 2 else if (it.status == GameStatus.CLEARED) 1 else 0 }
+                .thenByDescending { it.playHours }
+                .thenByDescending { it.updatedAt }
+        )
+        val topGameOfTheYear = rankedGames.firstOrNull()
+        val topGamesGrid = rankedGames.take(6)
+
+        val topBrand = scopedGames
+            .map { it.brand.trim() }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .firstOrNull()
+            ?.let { it.key to it.value }
+
+        val topWriter = scopedGames
+            .flatMap { it.writers }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .firstOrNull()
+            ?.let { it.key to it.value }
+
+        val topArtist = scopedGames
+            .flatMap { it.artists }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .firstOrNull()
+            ?.let { it.key to it.value }
+
+        val topTags = scopedGames
+            .flatMap { it.tags }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .take(4)
+            .map { it.key to it.value }
+
+        val favoriteCharacters = scopedGames
+            .flatMap { g -> g.characters.filter { it.isFavorite }.map { ch -> g.title to ch } }
+            .sortedByDescending { if (it.second.avatarUrl.isNotBlank()) 1 else 0 }
+            .take(4)
+
+        val (personaTitle, personaSub) = computePlayerPersona(
+            totalGames = scopedGames.size,
+            allClearCount = allClearGamesCount,
+            totalHours = totalHours,
+            avgRating = avgRating,
+            topTags = topTags.map { it.first },
+            topBrand = topBrand,
+            topWriter = topWriter
+        )
+
+        return AnnualReportData(
+            year = year,
+            nickname = nickname.trim().ifBlank { "Galgame 旅人" },
+            totalGames = scopedGames.size,
+            clearedGamesCount = clearedGamesCount,
+            allClearGamesCount = allClearGamesCount,
+            clearedRoutesCount = clearedRoutesCount,
+            totalHours = totalHours,
+            averageRating = avgRating,
+            monthlyActivity = monthlyActivity,
+            peakMonth = peakMonth,
+            topGameOfTheYear = topGameOfTheYear,
+            topGamesGrid = topGamesGrid,
+            topBrand = topBrand,
+            topWriter = topWriter,
+            topArtist = topArtist,
+            topTags = topTags,
+            favoriteCharacters = favoriteCharacters,
+            playerPersonaTitle = personaTitle,
+            playerPersonaSubtitle = personaSub
+        )
+    }
+
+    private fun computePlayerPersona(
+        totalGames: Int,
+        allClearCount: Int,
+        totalHours: Double,
+        avgRating: Double,
+        topTags: List<String>,
+        topBrand: Pair<String, Int>?,
+        topWriter: Pair<String, Int>?
+    ): Pair<String, String> {
+        val tagSet = topTags.joinToString(" ")
+        return when {
+            totalGames == 0 -> "待启程的物语旅人" to "收录一部作品，开启你的年度文字冒险档案"
+            allClearCount >= 3 || (totalGames >= 2 && allClearCount * 2 >= totalGames) ->
+                "全线制霸收藏家" to "不留遗憾地走完每一条结局，是对心动故事最高的敬意"
+            totalHours >= 150.0 ->
+                "深夜长篇沉浸者" to "超过 ${totalHours.toInt()} 小时的深情陪伴，文字与音声已成日常"
+            tagSet.contains("催泪") || tagSet.contains("泣き") || tagSet.contains("治愈") ->
+                "催泪剧情品鉴师" to "偏爱余韵悠长的情感风暴，每次通关都值得铭记"
+            tagSet.contains("纯爱") || tagSet.contains("甜") || tagSet.contains("废萌") ->
+                "高糖纯爱守护者" to "在温柔的日常与恋爱物语里，收获最纯粹的悸动"
+            tagSet.contains("悬疑") || tagSet.contains("推理") || tagSet.contains("轮回") ->
+                "智斗悬疑解谜家" to "热衷抽丝剥茧与伏笔回收，于迷雾中直抵真相"
+            topWriter != null && topWriter.second >= 2 ->
+                "剧本家巡礼行者" to "循着「${topWriter.first}」的笔触，品味独一无二的叙事美学"
+            topBrand != null && topBrand.second >= 2 ->
+                "${topBrand.first} 忠实拥趸" to "偏爱同一社团的独特画风与演出气质，始终如一"
+            avgRating >= 8.8 ->
+                "精品神作鉴赏家" to "眼光独到，只把时间留给最闪耀的高分佳作"
+            else ->
+                "星辰文字冒险家" to "在每一部 Galgame 的平行世界里，收集独一无二的青春"
+        }
     }
 }

@@ -100,6 +100,8 @@ data class GameEntry(
     val screenshots: List<String> = emptyList(),
     val isAdult: Boolean? = null,
     val brand: String = "",
+    val writers: List<String> = emptyList(),
+    val artists: List<String> = emptyList(),
     val releaseDate: String = "",
     val summary: String = "",
     val tags: List<String> = emptyList(),
