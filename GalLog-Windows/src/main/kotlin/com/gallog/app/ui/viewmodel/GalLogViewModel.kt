@@ -1,5 +1,6 @@
 package com.gallog.app.ui.viewmodel
 
+import androidx.compose.runtime.Immutable
 import com.gallog.app.data.AppSettings
 import com.gallog.app.data.BackupPayload
 import com.gallog.app.data.BrandProfile
@@ -42,6 +43,7 @@ enum class SortOption(val label: String) {
     TITLE_ASC("按名称排序")
 }
 
+@Immutable
 data class GalLogUiState(
     val isLoading: Boolean = true,
     val games: List<GameEntry> = emptyList(),
@@ -63,7 +65,8 @@ data class GalLogUiState(
     val webDavStatusNote: String = "",
     val onlineCandidates: List<SearchCandidate> = emptyList(),
     val onlineStatusMessage: String = "",
-    val toastMessage: String? = null
+    val toastMessage: String? = null,
+    val allClearCelebrationTick: Int = 0
 ) {
     val hasActiveFilters: Boolean
         get() = selectedStatusFilter != null ||
@@ -71,8 +74,8 @@ data class GalLogUiState(
             selectedTagFilter != null ||
             searchQuery.isNotBlank()
 
-    val allBrands: List<Pair<String, Int>>
-        get() = games
+    val allBrands: List<Pair<String, Int>> by lazy(LazyThreadSafetyMode.NONE) {
+        games
             .map { it.brand.trim() }
             .filter { it.isNotBlank() }
             .groupingBy { it }
@@ -80,33 +83,34 @@ data class GalLogUiState(
             .entries
             .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
             .map { it.key to it.value }
+    }
 
-    val allTags: List<String>
-        get() = games.flatMap { it.tags }.groupingBy { it }.eachCount()
+    val allTags: List<String> by lazy(LazyThreadSafetyMode.NONE) {
+        games.flatMap { it.tags }.groupingBy { it }.eachCount()
             .entries.sortedByDescending { it.value }.map { it.key }
+    }
 
-    val filteredGames: List<GameEntry>
-        get() {
-            val base = games.filter { g ->
-                val statusOk = selectedStatusFilter == null || g.status == selectedStatusFilter
-                val brandOk = selectedBrandFilter == null || g.brand.trim() == selectedBrandFilter
-                val tagOk = selectedTagFilter == null || g.tags.contains(selectedTagFilter)
-                val q = searchQuery.trim()
-                val queryOk = q.isEmpty() ||
-                    g.title.contains(q, ignoreCase = true) ||
-                    g.originalTitle.contains(q, ignoreCase = true) ||
-                    g.brand.contains(q, ignoreCase = true) ||
-                    g.tags.any { it.contains(q, ignoreCase = true) } ||
-                    g.characters.any { it.name.contains(q, ignoreCase = true) }
-                statusOk && brandOk && tagOk && queryOk
-            }
-            return when (sortOption) {
-                SortOption.UPDATED_DESC -> base.sortedByDescending { it.updatedAt }
-                SortOption.RATING_DESC -> base.sortedByDescending { it.rating }
-                SortOption.HOURS_DESC -> base.sortedByDescending { it.playHours }
-                SortOption.TITLE_ASC -> base.sortedBy { it.title }
-            }
+    val filteredGames: List<GameEntry> by lazy(LazyThreadSafetyMode.NONE) {
+        val base = games.filter { g ->
+            val statusOk = selectedStatusFilter == null || g.status == selectedStatusFilter
+            val brandOk = selectedBrandFilter == null || g.brand.trim() == selectedBrandFilter
+            val tagOk = selectedTagFilter == null || g.tags.contains(selectedTagFilter)
+            val q = searchQuery.trim()
+            val queryOk = q.isEmpty() ||
+                g.title.contains(q, ignoreCase = true) ||
+                g.originalTitle.contains(q, ignoreCase = true) ||
+                g.brand.contains(q, ignoreCase = true) ||
+                g.tags.any { it.contains(q, ignoreCase = true) } ||
+                g.characters.any { it.name.contains(q, ignoreCase = true) }
+            statusOk && brandOk && tagOk && queryOk
         }
+        when (sortOption) {
+            SortOption.UPDATED_DESC -> base.sortedByDescending { it.updatedAt }
+            SortOption.RATING_DESC -> base.sortedByDescending { it.rating }
+            SortOption.HOURS_DESC -> base.sortedByDescending { it.playHours }
+            SortOption.TITLE_ASC -> base.sortedBy { it.title }
+        }
+    }
 }
 
 class GalLogViewModel(
@@ -688,7 +692,8 @@ class GalLogViewModel(
             persist(newGames, state.settings)
             state.copy(
                 games = newGames,
-                toastMessage = if (justAllClear) "恭喜！《${game.title}》全线制霸达成！" else state.toastMessage
+                toastMessage = if (justAllClear) "恭喜！《${game.title}》全线制霸达成！" else state.toastMessage,
+                allClearCelebrationTick = if (justAllClear) state.allClearCelebrationTick + 1 else state.allClearCelebrationTick
             )
         }
     }
@@ -770,7 +775,8 @@ class GalLogViewModel(
             persist(newGames, state.settings)
             state.copy(
                 games = newGames,
-                toastMessage = if (justAllClear) "恭喜！《${game.title}》全线制霸达成！" else "已切换角色分类为「${newCategory.label}」"
+                toastMessage = if (justAllClear) "恭喜！《${game.title}》全线制霸达成！" else "已切换角色分类为「${newCategory.label}」",
+                allClearCelebrationTick = if (justAllClear) state.allClearCelebrationTick + 1 else state.allClearCelebrationTick
             )
         }
     }
@@ -849,7 +855,8 @@ class GalLogViewModel(
             persist(newGames, state.settings)
             state.copy(
                 games = newGames,
-                toastMessage = if (justAllClear) "恭喜！《${game.title}》全线制霸达成！" else state.toastMessage
+                toastMessage = if (justAllClear) "恭喜！《${game.title}》全线制霸达成！" else state.toastMessage,
+                allClearCelebrationTick = if (justAllClear) state.allClearCelebrationTick + 1 else state.allClearCelebrationTick
             )
         }
     }

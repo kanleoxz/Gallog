@@ -1,9 +1,23 @@
 package com.gallog.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,7 +53,6 @@ import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -49,7 +62,6 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -63,7 +75,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -91,12 +102,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -109,11 +123,17 @@ import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
+import com.gallog.app.ui.components.AnimatedFavoriteHeartButton
+import com.gallog.app.ui.components.AnimatedOdometerText
+import com.gallog.app.ui.components.AnimatedRouteProgressBar
 import com.gallog.app.ui.components.BindGameExecutableDialog
 import com.gallog.app.ui.components.EditGameInfoDialog
 import com.gallog.app.ui.components.GalLogImage
+import com.gallog.app.ui.components.GalLogMotion
 import com.gallog.app.ui.components.PosterPreviewDialog
 import com.gallog.app.ui.components.ShareCardGenerator
+import com.gallog.app.ui.components.bouncyScale
+import com.gallog.app.ui.components.galLogSharedCover
 import com.gallog.app.ui.theme.GoogleAmber
 import com.gallog.app.ui.theme.GoogleBlue
 import com.gallog.app.ui.theme.GoogleGreen
@@ -124,6 +144,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -231,6 +252,7 @@ fun GameDetailScreen(
                     Row(modifier = Modifier.fillMaxWidth()) {
                         Box(
                             modifier = Modifier
+                                .galLogSharedCover("cover_${game.id}")
                                 .width(116.dp)
                                 .height(162.dp)
                                 .clip(RoundedCornerShape(12.dp))
@@ -373,7 +395,11 @@ fun GameDetailScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(
+                    modifier = Modifier
+                        .padding(16.dp)
+                        .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f))
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Outlined.Description,
@@ -720,7 +746,7 @@ fun GameDetailScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Text(
+                            AnimatedOdometerText(
                                 text = "${String.format(Locale.US, "%.1f", game.playHours)} 小时",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -841,14 +867,13 @@ fun GameDetailScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { game.routeProgressRatio },
+                    AnimatedRouteProgressBar(
+                        progress = game.routeProgressRatio,
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
                 }
             }
@@ -874,16 +899,25 @@ fun GameDetailScreen(
             }
         } else {
             if (routeCharactersList.isNotEmpty()) {
-                item(key = "group_route") {
+                item(key = "group_route", contentType = "char_header") {
                     CharacterGroupHeader(
                         title = "可推角色 · 含个人剧情线",
                         count = routeCharactersList.size,
                         accentColor = GoogleBlue
                     )
                 }
-                items(routeCharactersList, key = { it.id }) { character ->
+                items(
+                    items = routeCharactersList,
+                    key = { it.id },
+                    contentType = { "route_card" }
+                ) { character ->
                     CharacterRouteCard(
                         character = character,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(180),
+                            fadeOutSpec = tween(140),
+                            placementSpec = GalLogMotion.ItemPlacementSpring
+                        ),
                         onStatusChange = { newStatus -> onUpdateRouteStatus(character.id, newStatus) },
                         onToggleFavorite = { onToggleFavorite(character.id) },
                         onInspect = { selectedCharacterForDetail = character }
@@ -892,18 +926,27 @@ fun GameDetailScreen(
             }
 
             if (protagonistList.isNotEmpty()) {
-                item(key = "group_protagonist") {
+                item(key = "group_protagonist", contentType = "char_header") {
                     CharacterGroupHeader(
                         title = "主人公（玩家）",
                         count = protagonistList.size,
                         accentColor = GoogleAmber
                     )
                 }
-                items(protagonistList, key = { it.id }) { character ->
+                items(
+                    items = protagonistList,
+                    key = { it.id },
+                    contentType = { "info_card" }
+                ) { character ->
                     CharacterInfoCard(
                         character = character,
                         badgeText = "主人公（玩家）",
                         badgeColor = GoogleAmber,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(180),
+                            fadeOutSpec = tween(140),
+                            placementSpec = GalLogMotion.ItemPlacementSpring
+                        ),
                         onToggleFavorite = { onToggleFavorite(character.id) },
                         onInspect = { selectedCharacterForDetail = character }
                     )
@@ -911,18 +954,27 @@ fun GameDetailScreen(
             }
 
             if (nonRouteList.isNotEmpty()) {
-                item(key = "group_non_route") {
+                item(key = "group_non_route", contentType = "char_header") {
                     CharacterGroupHeader(
                         title = "无个人线 · 不可推角色",
                         count = nonRouteList.size,
                         accentColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                items(nonRouteList, key = { it.id }) { character ->
+                items(
+                    items = nonRouteList,
+                    key = { it.id },
+                    contentType = { "info_card" }
+                ) { character ->
                     CharacterInfoCard(
                         character = character,
                         badgeText = "无个人线",
                         badgeColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(180),
+                            fadeOutSpec = tween(140),
+                            placementSpec = GalLogMotion.ItemPlacementSpring
+                        ),
                         onToggleFavorite = { onToggleFavorite(character.id) },
                         onInspect = { selectedCharacterForDetail = character }
                     )
@@ -1235,27 +1287,37 @@ fun GameDetailScreen(
         )
     }
 
-    // Full-screen Screenshot Lightbox Dialog with Keyboard Arrow Navigation
+    // Telegram-style Full-screen Screenshot Lightbox with spring transitions, drag-to-dismiss, and keyboard arrows
     inspectingScreenshotIndex?.let { startIdx ->
         val shots = game.screenshots
         if (shots.isNotEmpty()) {
             var currentIdx by remember(startIdx, shots) { mutableStateOf(startIdx.coerceIn(0, shots.lastIndex)) }
+            var slideForward by remember { mutableStateOf(true) }
+            val dragOffsetY = remember { Animatable(0f) }
+            val dismissThresholdPx = with(LocalDensity.current) { 140.dp.toPx() }
+
             Dialog(
                 onDismissRequest = { inspectingScreenshotIndex = null },
                 properties = DialogProperties(usePlatformDefaultWidth = false)
             ) {
+                val dragProgress = (abs(dragOffsetY.value) / (dismissThresholdPx * 2.2f)).coerceIn(0f, 1f)
+                val backdropAlpha = (0.92f * (1f - dragProgress * 0.72f)).coerceIn(0.22f, 0.92f)
+                val imgScale = 1f - dragProgress * 0.14f
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.90f))
+                        .background(Color.Black.copy(alpha = backdropAlpha))
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown) {
                                 when (event.key) {
                                     Key.DirectionLeft -> {
+                                        slideForward = false
                                         currentIdx = if (currentIdx > 0) currentIdx - 1 else shots.lastIndex
                                         true
                                     }
                                     Key.DirectionRight -> {
+                                        slideForward = true
                                         currentIdx = if (currentIdx < shots.lastIndex) currentIdx + 1 else 0
                                         true
                                     }
@@ -1269,23 +1331,71 @@ fun GameDetailScreen(
                                 false
                             }
                         }
-                        .clickable { inspectingScreenshotIndex = null }
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (abs(dragOffsetY.value) > dismissThresholdPx) {
+                                        inspectingScreenshotIndex = null
+                                    } else {
+                                        scope.launch {
+                                            dragOffsetY.animateTo(0f, animationSpec = GalLogMotion.SpatialSpring)
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch {
+                                        dragOffsetY.animateTo(0f, animationSpec = GalLogMotion.SpatialSpring)
+                                    }
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    scope.launch {
+                                        dragOffsetY.snapTo(dragOffsetY.value + dragAmount)
+                                    }
+                                }
+                            )
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { inspectingScreenshotIndex = null }
                 ) {
-                    GalLogImage(
-                        urlOrPath = shots[currentIdx],
-                        contentDescription = "${game.title} 画面 ${currentIdx + 1}",
-                        contentScale = ContentScale.Fit,
+                    AnimatedContent(
+                        targetState = currentIdx,
+                        transitionSpec = {
+                            val dir = if (slideForward) 1 else -1
+                            (slideInHorizontally(animationSpec = GalLogMotion.IntOffsetSpring) { w -> (w * 0.18f * dir).toInt() } +
+                                fadeIn(tween(180)))
+                                .togetherWith(
+                                    slideOutHorizontally(animationSpec = GalLogMotion.IntOffsetSpring) { w -> (-w * 0.18f * dir).toInt() } +
+                                        fadeOut(tween(140))
+                                )
+                        },
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 48.dp, vertical = 72.dp)
-                    ) {
-                        Text("图片加载失败", color = Color.White)
+                            .graphicsLayer {
+                                translationY = dragOffsetY.value
+                                scaleX = imgScale
+                                scaleY = imgScale
+                            },
+                        label = "desktop_lightbox_shot"
+                    ) { idx ->
+                        GalLogImage(
+                            urlOrPath = shots[idx],
+                            contentDescription = "${game.title} 画面 ${idx + 1}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 48.dp, vertical = 72.dp)
+                        ) {
+                            Text("图片加载失败", color = Color.White)
+                        }
                     }
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.TopCenter)
+                            .graphicsLayer { alpha = (1f - dragProgress * 1.5f).coerceIn(0f, 1f) }
                             .padding(horizontal = 24.dp, vertical = 20.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -1295,7 +1405,7 @@ fun GameDetailScreen(
                             color = Color.White.copy(alpha = 0.16f)
                         ) {
                             Text(
-                                text = "游戏画面 ${currentIdx + 1} / ${shots.size}",
+                                text = "游戏画面 ${currentIdx + 1} / ${shots.size} · ← → 切换 · 上下拖拽或 Esc 关闭",
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1311,18 +1421,25 @@ fun GameDetailScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .align(Alignment.BottomCenter)
+                                .graphicsLayer { alpha = (1f - dragProgress * 1.5f).coerceIn(0f, 1f) }
                                 .padding(bottom = 28.dp, start = 32.dp, end = 32.dp),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             FilledTonalButton(
-                                onClick = { currentIdx = if (currentIdx > 0) currentIdx - 1 else shots.lastIndex },
+                                onClick = {
+                                    slideForward = false
+                                    currentIdx = if (currentIdx > 0) currentIdx - 1 else shots.lastIndex
+                                },
                                 shape = RoundedCornerShape(20.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = null)
                                 Text("上一张")
                             }
                             FilledTonalButton(
-                                onClick = { currentIdx = if (currentIdx < shots.lastIndex) currentIdx + 1 else 0 },
+                                onClick = {
+                                    slideForward = true
+                                    currentIdx = if (currentIdx < shots.lastIndex) currentIdx + 1 else 0
+                                },
                                 shape = RoundedCornerShape(20.dp)
                             ) {
                                 Text("下一张")
@@ -1491,34 +1608,46 @@ fun GameDetailScreen(
 @Composable
 private fun CharacterRouteCard(
     character: CharacterRoute,
+    modifier: Modifier = Modifier,
     onStatusChange: (RouteStatus) -> Unit,
     onToggleFavorite: () -> Unit,
     onInspect: () -> Unit
 ) {
     val isCleared = character.status == RouteStatus.CLEARED
     val isInProgress = character.status == RouteStatus.IN_PROGRESS
+    val interactionSource = remember { MutableInteractionSource() }
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isInProgress -> GoogleBlue.copy(alpha = 0.45f)
+            isCleared -> GoogleGreen.copy(alpha = 0.4f)
+            else -> MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = tween(220),
+        label = "desktop_route_border"
+    )
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isInProgress -> GoogleBlue.copy(alpha = 0.05f)
+            isCleared -> GoogleGreen.copy(alpha = 0.05f)
+            else -> MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(220),
+        label = "desktop_route_bg"
+    )
 
     OutlinedCard(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .bouncyScale(interactionSource, pressedScale = 0.988f)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onInspect),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onInspect
+            ),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                isInProgress -> GoogleBlue.copy(alpha = 0.45f)
-                isCleared -> GoogleGreen.copy(alpha = 0.4f)
-                else -> MaterialTheme.colorScheme.outlineVariant
-            }
-        ),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = when {
-                isInProgress -> GoogleBlue.copy(alpha = 0.04f)
-                isCleared -> GoogleGreen.copy(alpha = 0.04f)
-                else -> MaterialTheme.colorScheme.surface
-            }
-        )
+        border = BorderStroke(width = 1.dp, color = borderColor),
+        colors = CardDefaults.outlinedCardColors(containerColor = containerColor)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -1607,13 +1736,10 @@ private fun CharacterRouteCard(
                     }
                 }
 
-                IconButton(onClick = onToggleFavorite) {
-                    Icon(
-                        imageVector = if (character.isFavorite) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = "本命角色",
-                        tint = if (character.isFavorite) GoogleRed else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                AnimatedFavoriteHeartButton(
+                    isFavorite = character.isFavorite,
+                    onClick = onToggleFavorite
+                )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -1694,14 +1820,21 @@ private fun CharacterInfoCard(
     character: CharacterRoute,
     badgeText: String,
     badgeColor: Color,
+    modifier: Modifier = Modifier,
     onToggleFavorite: () -> Unit,
     onInspect: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     OutlinedCard(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .bouncyScale(interactionSource, pressedScale = 0.988f)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onInspect),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onInspect
+            ),
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -1795,13 +1928,10 @@ private fun CharacterInfoCard(
                 }
             }
 
-            IconButton(onClick = onToggleFavorite) {
-                Icon(
-                    imageVector = if (character.isFavorite) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                    contentDescription = "喜爱角色",
-                    tint = if (character.isFavorite) GoogleRed else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            AnimatedFavoriteHeartButton(
+                isFavorite = character.isFavorite,
+                onClick = onToggleFavorite
+            )
         }
     }
 }

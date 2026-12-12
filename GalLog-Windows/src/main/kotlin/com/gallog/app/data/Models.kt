@@ -1,5 +1,6 @@
 package com.gallog.app.data
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -34,6 +35,7 @@ enum class DataSourceMode(val label: String) {
     VNDB("VNDB 数据库")
 }
 
+@Immutable
 @Serializable
 data class DimensionRatings(
     val story: Float = 8.0f,
@@ -42,6 +44,7 @@ data class DimensionRatings(
     val character: Float = 8.0f
 )
 
+@Immutable
 @Serializable
 data class PlaySession(
     val id: String = UUID.randomUUID().toString(),
@@ -52,6 +55,7 @@ data class PlaySession(
     val device: String = "Windows"
 )
 
+@Immutable
 @Serializable
 data class CharacterRoute(
     val id: String = UUID.randomUUID().toString(),
@@ -86,6 +90,7 @@ data class CharacterRoute(
     }
 }
 
+@Immutable
 @Serializable
 data class GameEntry(
     val id: String = UUID.randomUUID().toString(),
@@ -135,6 +140,7 @@ data class GameEntry(
         get() = executablePath.isNotBlank() || processName.isNotBlank()
 }
 
+@Immutable
 @Serializable
 data class AppSettings(
     val twoDFanDomain: String = "https://2dfan.com",
@@ -160,6 +166,7 @@ data class AppSettings(
             webDavPassword.isNotEmpty()
 }
 
+@Immutable
 @Serializable
 data class BrandProfile(
     val brand: String,
@@ -178,6 +185,7 @@ data class BackupPayload(
     val deletedGameIds: Map<String, Long> = emptyMap()
 )
 
+@Immutable
 data class SearchCandidate(
     val externalId: String,
     val title: String,

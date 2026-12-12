@@ -25,7 +25,10 @@
 - **游戏日历**：以月历形式可视化展示游戏通关、角色线通关与开坑日期，支持活跃月份快速跳转与按日查看时间线。
 - **多维可视化图表**：原生 Canvas 绘制状态分布环形图、个人评分分布柱状图、近 6 个月角色线通关趋势折线图、四维评分偏好雷达图（剧情 / 画风 / 音乐 / 人设）、社团/标签 TOP 5 与本命角色墙。
 
-### 4. 一键生成 1080p 高清海报与双端 WebDAV 云同步
+### 4. 丝滑弹簧动效、120Hz 高刷优化与双端 WebDAV 云同步
+- **Telegram 级物理弹簧动效与 120Hz 优化**：
+  - 双端支持 `SharedTransitionLayout` 封面无缝共享元素转场、弹性按压缩放、`animateItem()` 排序重排滑移、滚动数字里程表计数器、本命红心粒子绽放与全线制霸彩纸庆祝动画。
+  - Android 端主动解锁 90/120/144Hz 屏幕高刷、支持 Android 14+ 预测性返回、`HorizontalPager` 滑动切换页面、上下拖拽关闭截图灯箱，采用零子组合 `AsyncImage` 与 **Release R8** 深度优化裁剪。
 - **WebDAV 双端智能云同步**：原生支持 **坚果云 / Nextcloud / Alist / 群晖 NAS**，基于时间戳 + 删除墓碑自动双向合并，支持启动与修改后静默自动同步；密码仅存本机不上传云端，且手机同步时自动保留 Windows 绑定的 `.exe` 路径与计时记录。
 - **Windows 自动计时器与系统托盘**：支持为作品绑定本地 `.exe` / 快捷方式或从正在运行的进程一键捕获（适配转区/启动器），在 GalLog 内一键启动游戏并在后台自动监测游玩时长，游戏关闭后自动累加总时长并写入游戏日历；支持最小化到系统托盘后台静默计时。
 - **自定义游戏推荐长图**：勾选多部作品，自由开关个人短评、已推角色头像与游玩时长，一键绘制高分辨率推荐清单海报；同时支持导出 **游玩数据概览海报** 与 **单作推图档案海报**。
@@ -64,9 +67,9 @@ Gallog/
 需安装 **JDK 17**（构建 Android 版另需 Android SDK 34）：
 
 ```bash
-# Android 测试与打包
+# Android 测试与 Release R8 打包
 cd GalLog-Android
-./gradlew testDebugUnitTest assembleDebug
+./gradlew testDebugUnitTest testReleaseUnitTest assembleRelease
 ```
 
 ```powershell

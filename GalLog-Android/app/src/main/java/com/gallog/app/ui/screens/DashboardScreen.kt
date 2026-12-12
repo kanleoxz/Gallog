@@ -1,5 +1,6 @@
 package com.gallog.app.ui.screens
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,9 +61,11 @@ import androidx.compose.ui.unit.sp
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
+import com.gallog.app.ui.components.AnimatedOdometerText
 import com.gallog.app.ui.components.BrandProfileCard
 import com.gallog.app.ui.components.FourDimensionRadarChart
 import com.gallog.app.ui.components.GalLogImage
+import com.gallog.app.ui.components.GalLogMotion
 import com.gallog.app.ui.components.GameCalendarCard
 import com.gallog.app.ui.components.HorizontalRankBar
 import com.gallog.app.ui.components.MonthlyTrendChart
@@ -314,14 +317,22 @@ fun DashboardScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             selectedBrand?.let { brand ->
-                item(key = "dash_brand_$brand") {
-                    BrandProfileCard(
-                        brandName = brand,
-                        brandGames = games,
-                        profile = uiState.brandProfiles[brand],
-                        isLoading = brand in uiState.loadingBrands,
-                        onRefresh = { onRefreshBrandProfile(brand) }
-                    )
+                item(key = "dash_brand_$brand", contentType = "brand_profile") {
+                    Box(
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(180),
+                            fadeOutSpec = tween(140),
+                            placementSpec = GalLogMotion.ItemPlacementSpring
+                        )
+                    ) {
+                        BrandProfileCard(
+                            brandName = brand,
+                            brandGames = games,
+                            profile = uiState.brandProfiles[brand],
+                            isLoading = brand in uiState.loadingBrands,
+                            onRefresh = { onRefreshBrandProfile(brand) }
+                        )
+                    }
                 }
             }
 
@@ -678,7 +689,7 @@ private fun KpiCard(
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
-            Text(
+            AnimatedOdometerText(
                 text = value,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold,

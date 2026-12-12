@@ -2,27 +2,32 @@ package com.gallog.app.ui.components
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
+import coil.size.Precision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
 /**
- * Resilient image loader supporting remote URLs (with custom Coil headers) and local file paths.
- * Automatically falls back to [placeholder] when the URL is blank or fails to load.
+ * High-performance 120Hz image loader backed by zero-subcomposition Coil [AsyncImage].
+ * Supports remote URLs (with custom Coil headers), content URIs, and local private files,
+ * falling back cleanly to [placeholder] when blank or failed.
  */
 @Composable
 fun GalLogImage(
@@ -42,36 +47,50 @@ fun GalLogImage(
     }
 
     val context = LocalContext.current
-    val data: Any = if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("content://")) {
-        trimmed
-    } else {
-        File(trimmed)
+    val request = remember(trimmed, context) {
+        val data: Any = if (
+            trimmed.startsWith("http://") ||
+            trimmed.startsWith("https://") ||
+            trimmed.startsWith("content://")
+        ) {
+            trimmed
+        } else {
+            File(trimmed)
+        }
+        ImageRequest.Builder(context)
+            .data(data)
+            .crossfade(160)
+            .precision(Precision.INEXACT)
+            .allowHardware(true)
+            .build()
     }
 
-    SubcomposeAsyncImage(
-        model = ImageRequest.Builder(context)
-            .data(data)
-            .crossfade(true)
-            .build(),
-        contentDescription = contentDescription,
-        contentScale = contentScale,
-        alignment = alignment,
-        modifier = modifier,
-        loading = {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                )
-            }
-        },
-        error = {
+    var painterState by remember(trimmed) {
+        mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+    }
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        if (painterState is AsyncImagePainter.State.Loading || painterState is AsyncImagePainter.State.Empty) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            )
+        }
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            alignment = alignment,
+            onState = { painterState = it },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (painterState is AsyncImagePainter.State.Error) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 placeholder()
             }
         }
-    )
+    }
 }
 
 /**

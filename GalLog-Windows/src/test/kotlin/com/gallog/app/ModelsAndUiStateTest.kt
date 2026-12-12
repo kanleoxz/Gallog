@@ -8,6 +8,8 @@ import com.gallog.app.ui.viewmodel.GalLogUiState
 import com.gallog.app.ui.viewmodel.SortOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -105,5 +107,24 @@ class ModelsAndUiStateTest {
         assertEquals(listOf("3", "2", "1"), baseState.copy(sortOption = SortOption.RATING_DESC).filteredGames.map { it.id })
         assertEquals(listOf("2", "1", "3"), baseState.copy(sortOption = SortOption.HOURS_DESC).filteredGames.map { it.id })
         assertEquals(listOf("3", "1", "2"), baseState.copy(sortOption = SortOption.TITLE_ASC).filteredGames.map { it.id })
+    }
+
+    @Test
+    fun uiState_cachesDerivedListsPerStateSnapshot() {
+        val state = GalLogUiState(
+            isLoading = false,
+            games = listOf(
+                GameEntry(id = "a", title = "作品A", brand = "Key", tags = listOf("催泪")),
+                GameEntry(id = "b", title = "作品B", brand = "Yuzusoft", tags = listOf("纯爱"))
+            )
+        )
+        assertSame(state.filteredGames, state.filteredGames)
+        assertSame(state.allBrands, state.allBrands)
+        assertSame(state.allTags, state.allTags)
+
+        val updated = state.copy(selectedBrandFilter = "Key", allClearCelebrationTick = 1)
+        assertNotSame(state.filteredGames, updated.filteredGames)
+        assertEquals(listOf("a"), updated.filteredGames.map { it.id })
+        assertEquals(1, updated.allClearCelebrationTick)
     }
 }

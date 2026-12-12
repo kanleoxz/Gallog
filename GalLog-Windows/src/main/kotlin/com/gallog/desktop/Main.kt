@@ -1,5 +1,15 @@
 package com.gallog.desktop
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -77,8 +88,13 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
 import com.gallog.app.data.GameDomainLogic
+import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.WebDavSyncMode
+import com.gallog.app.ui.components.AllClearCelebrationOverlay
+import com.gallog.app.ui.components.GalLogMotion
+import com.gallog.app.ui.components.LocalAnimatedVisibilityScope
+import com.gallog.app.ui.components.LocalSharedTransitionScope
 import com.gallog.app.ui.screens.AddGameDialog
 import com.gallog.app.ui.screens.DashboardScreen
 import com.gallog.app.ui.screens.GameDetailScreen
@@ -261,6 +277,7 @@ fun main() = application {
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun GalLogDesktopRoot(
     vm: GalLogViewModel,
@@ -276,6 +293,7 @@ private fun GalLogDesktopRoot(
 ) {
     val uiState by vm.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    var lastViewedGame by remember { mutableStateOf<GameEntry?>(null) }
 
     LaunchedEffect(uiState.toastMessage) {
         val msg = uiState.toastMessage
@@ -287,145 +305,176 @@ private fun GalLogDesktopRoot(
 
     GalLogTheme(darkTheme = uiState.settings.darkTheme) {
         val activeGame = selectedGameId?.let { id -> uiState.games.find { it.id == id } }
+        if (activeGame != null) {
+            lastViewedGame = activeGame
+        }
 
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-        ) {
-            // Persistent Left Desktop Sidebar
-            DesktopSidebar(
-                currentTab = currentTab,
-                darkTheme = uiState.settings.darkTheme,
-                totalGames = uiState.games.size,
-                clearedGames = uiState.games.count { it.status == GameStatus.CLEARED || it.status == GameStatus.ALL_CLEAR },
-                totalHours = uiState.games.sumOf { it.playHours.toDouble() },
-                activeSession = activeTrackingSession,
-                isWebDavConfigured = uiState.settings.isWebDavConfigured,
-                isSyncingWebDav = uiState.isSyncingWebDav,
-                onSelectTab = onTabChange,
-                onOpenAdd = { onShowAddDialogChange(true) },
-                onOpenTrackedGame = { gameId -> onSelectedGameChange(gameId) },
-                onToggleTimerPause = { vm.toggleTimerPause() },
-                onStopAndSaveTimer = { vm.stopAndSaveTimer() },
-                onDiscardTimer = { vm.discardTimer() },
-                onQuickCloudSync = { vm.syncWithWebDav(WebDavSyncMode.SMART_MERGE) },
-                onToggleTheme = { vm.toggleDarkTheme() }
-            )
+        Box(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                // Persistent Left Desktop Sidebar
+                DesktopSidebar(
+                    currentTab = currentTab,
+                    darkTheme = uiState.settings.darkTheme,
+                    totalGames = uiState.games.size,
+                    clearedGames = uiState.games.count { it.status == GameStatus.CLEARED || it.status == GameStatus.ALL_CLEAR },
+                    totalHours = uiState.games.sumOf { it.playHours.toDouble() },
+                    activeSession = activeTrackingSession,
+                    isWebDavConfigured = uiState.settings.isWebDavConfigured,
+                    isSyncingWebDav = uiState.isSyncingWebDav,
+                    onSelectTab = onTabChange,
+                    onOpenAdd = { onShowAddDialogChange(true) },
+                    onOpenTrackedGame = { gameId -> onSelectedGameChange(gameId) },
+                    onToggleTimerPause = { vm.toggleTimerPause() },
+                    onStopAndSaveTimer = { vm.stopAndSaveTimer() },
+                    onDiscardTimer = { vm.discardTimer() },
+                    onQuickCloudSync = { vm.syncWithWebDav(WebDavSyncMode.SMART_MERGE) },
+                    onToggleTheme = { vm.toggleDarkTheme() }
+                )
 
-            VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Main Content Pane
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                if (activeGame != null) {
-                    GameDetailScreen(
-                        game = activeGame,
-                        isEnrichingArtwork = uiState.isEnrichingArtwork,
-                        activeTrackingSession = activeTrackingSession,
-                        snackbarHostState = snackbarHostState,
-                        onShowToast = { vm.showToast(it) },
-                        onBack = { onSelectedGameChange(null) },
-                        onUpdateGame = { vm.addOrUpdateGame(it) },
-                        onUpdateReview = { review -> vm.updateGameReview(activeGame.id, review) },
-                        onEnrichArtwork = { vm.enrichGameArtwork(activeGame.id) },
-                        onDeleteGame = {
-                            vm.deleteGame(activeGame.id)
-                            onSelectedGameChange(null)
+                // Main Content Pane with SharedTransition cover morph + Telegram spring animations
+                SharedTransitionLayout(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    AnimatedContent(
+                        targetState = activeGame?.id,
+                        transitionSpec = {
+                            GalLogMotion.detailContentTransform(openingDetail = targetState != null)
                         },
-                        onBindExecutable = { exe, proc, args ->
-                            vm.bindGameExecutable(activeGame.id, exe, proc, args)
-                        },
-                        onLaunchGame = { vm.launchTrackedGame(activeGame.id) },
-                        onStartManualTimer = { vm.startManualTimer(activeGame.id) },
-                        onToggleTimerPause = { vm.toggleTimerPause() },
-                        onStopAndSaveTimer = { vm.stopAndSaveTimer() },
-                        onUpdateRouteStatus = { charId, st -> vm.updateRouteStatus(activeGame.id, charId, st) },
-                        onToggleFavorite = { charId -> vm.toggleCharacterFavorite(activeGame.id, charId) },
-                        onUpdateCharacterNote = { charId, note -> vm.updateCharacterNote(activeGame.id, charId, note) },
-                        onUpdateCharacterAvatar = { charId, avatar -> vm.updateCharacterAvatar(activeGame.id, charId, avatar) },
-                        onUpdateCharacterCategory = { charId, cat -> vm.updateCharacterCategory(activeGame.id, charId, cat) },
-                        onAddCustomCharacter = { name, cv, role, desc, avatar, category ->
-                            vm.addCustomCharacter(activeGame.id, name, cv, role, desc, avatar, category)
-                        },
-                        onRemoveCharacter = { charId -> vm.removeCharacter(activeGame.id, charId) }
-                    )
-                } else {
-                    Scaffold(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        snackbarHost = { SnackbarHost(snackbarHostState) }
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(innerPadding)
+                        label = "desktop_detail_transition"
+                    ) { targetGameId ->
+                        CompositionLocalProvider(
+                            LocalSharedTransitionScope provides this@SharedTransitionLayout,
+                            LocalAnimatedVisibilityScope provides this@AnimatedContent
                         ) {
-                            if (uiState.isLoading) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator()
-                                }
+                            val detailGame = targetGameId?.let { id ->
+                                uiState.games.find { it.id == id } ?: lastViewedGame?.takeIf { it.id == id }
+                            }
+                            if (detailGame != null) {
+                                GameDetailScreen(
+                                    game = detailGame,
+                                    isEnrichingArtwork = uiState.isEnrichingArtwork,
+                                    activeTrackingSession = activeTrackingSession,
+                                    snackbarHostState = snackbarHostState,
+                                    onShowToast = { vm.showToast(it) },
+                                    onBack = { onSelectedGameChange(null) },
+                                    onUpdateGame = { vm.addOrUpdateGame(it) },
+                                    onUpdateReview = { review -> vm.updateGameReview(detailGame.id, review) },
+                                    onEnrichArtwork = { vm.enrichGameArtwork(detailGame.id) },
+                                    onDeleteGame = {
+                                        vm.deleteGame(detailGame.id)
+                                        onSelectedGameChange(null)
+                                    },
+                                    onBindExecutable = { exe, proc, args ->
+                                        vm.bindGameExecutable(detailGame.id, exe, proc, args)
+                                    },
+                                    onLaunchGame = { vm.launchTrackedGame(detailGame.id) },
+                                    onStartManualTimer = { vm.startManualTimer(detailGame.id) },
+                                    onToggleTimerPause = { vm.toggleTimerPause() },
+                                    onStopAndSaveTimer = { vm.stopAndSaveTimer() },
+                                    onUpdateRouteStatus = { charId, st -> vm.updateRouteStatus(detailGame.id, charId, st) },
+                                    onToggleFavorite = { charId -> vm.toggleCharacterFavorite(detailGame.id, charId) },
+                                    onUpdateCharacterNote = { charId, note -> vm.updateCharacterNote(detailGame.id, charId, note) },
+                                    onUpdateCharacterAvatar = { charId, avatar -> vm.updateCharacterAvatar(detailGame.id, charId, avatar) },
+                                    onUpdateCharacterCategory = { charId, cat -> vm.updateCharacterCategory(detailGame.id, charId, cat) },
+                                    onAddCustomCharacter = { name, cv, role, desc, avatar, category ->
+                                        vm.addCustomCharacter(detailGame.id, name, cv, role, desc, avatar, category)
+                                    },
+                                    onRemoveCharacter = { charId -> vm.removeCharacter(detailGame.id, charId) }
+                                )
                             } else {
-                                when (currentTab) {
-                                    0 -> LibraryScreen(
-                                        uiState = uiState,
-                                        activeTrackingSession = activeTrackingSession,
-                                        onStatusFilterChange = { vm.setStatusFilter(it) },
-                                        onBrandFilterChange = { vm.setBrandFilter(it) },
-                                        onToggleGroupByBrand = { vm.toggleGroupByBrand() },
-                                        onEnsureBrandProfile = { vm.ensureBrandProfile(it) },
-                                        onRefreshBrandProfile = { vm.ensureBrandProfile(it, forceRefresh = true) },
-                                        onTagFilterChange = { vm.setTagFilter(it) },
-                                        onSearchQueryChange = { vm.setSearchQuery(it) },
-                                        onSortOptionChange = { vm.setSortOption(it) },
-                                        onResetFilters = { vm.resetFilters() },
-                                        onGameClick = { onSelectedGameChange(it) },
-                                        onOpenAddDialog = { onShowAddDialogChange(true) },
-                                        onUpdateGame = { updated ->
-                                            vm.addOrUpdateGame(updated)
-                                            vm.showToast("已保存「${updated.title}」")
-                                        },
-                                        onQuickStatusChange = { gameId, status -> vm.updateGameStatus(gameId, status) },
-                                        onEnrichArtwork = { gameId -> vm.enrichGameArtwork(gameId) },
-                                        onDeleteGame = { gameId -> vm.deleteGame(gameId) },
-                                        onBatchUpdateStatus = { ids, status -> vm.batchUpdateGameStatus(ids, status) },
-                                        onBatchDelete = { ids -> vm.batchDeleteGames(ids) },
-                                        onOpenRecommendPoster = { preselected -> onRecommendationIdsChange(preselected) },
-                                        onBindExecutable = { gameId, exe, proc, args ->
-                                            vm.bindGameExecutable(gameId, exe, proc, args)
-                                        },
-                                        onLaunchGame = { gameId -> vm.launchTrackedGame(gameId) },
-                                        onStartManualTimer = { gameId -> vm.startManualTimer(gameId) }
-                                    )
+                                Scaffold(
+                                    containerColor = MaterialTheme.colorScheme.background,
+                                    snackbarHost = { SnackbarHost(snackbarHostState) }
+                                ) { innerPadding ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(innerPadding)
+                                    ) {
+                                        if (uiState.isLoading) {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator()
+                                            }
+                                        } else {
+                                            AnimatedContent(
+                                                targetState = currentTab,
+                                                transitionSpec = {
+                                                    GalLogMotion.tabContentTransform(forward = targetState >= initialState)
+                                                },
+                                                label = "desktop_tab_transition"
+                                            ) { tab ->
+                                                when (tab) {
+                                                    0 -> LibraryScreen(
+                                                        uiState = uiState,
+                                                        activeTrackingSession = activeTrackingSession,
+                                                        onStatusFilterChange = { vm.setStatusFilter(it) },
+                                                        onBrandFilterChange = { vm.setBrandFilter(it) },
+                                                        onToggleGroupByBrand = { vm.toggleGroupByBrand() },
+                                                        onEnsureBrandProfile = { vm.ensureBrandProfile(it) },
+                                                        onRefreshBrandProfile = { vm.ensureBrandProfile(it, forceRefresh = true) },
+                                                        onTagFilterChange = { vm.setTagFilter(it) },
+                                                        onSearchQueryChange = { vm.setSearchQuery(it) },
+                                                        onSortOptionChange = { vm.setSortOption(it) },
+                                                        onResetFilters = { vm.resetFilters() },
+                                                        onGameClick = { onSelectedGameChange(it) },
+                                                        onOpenAddDialog = { onShowAddDialogChange(true) },
+                                                        onUpdateGame = { updated ->
+                                                            vm.addOrUpdateGame(updated)
+                                                            vm.showToast("已保存「${updated.title}」")
+                                                        },
+                                                        onQuickStatusChange = { gameId, status -> vm.updateGameStatus(gameId, status) },
+                                                        onEnrichArtwork = { gameId -> vm.enrichGameArtwork(gameId) },
+                                                        onDeleteGame = { gameId -> vm.deleteGame(gameId) },
+                                                        onBatchUpdateStatus = { ids, status -> vm.batchUpdateGameStatus(ids, status) },
+                                                        onBatchDelete = { ids -> vm.batchDeleteGames(ids) },
+                                                        onOpenRecommendPoster = { preselected -> onRecommendationIdsChange(preselected) },
+                                                        onBindExecutable = { gameId, exe, proc, args ->
+                                                            vm.bindGameExecutable(gameId, exe, proc, args)
+                                                        },
+                                                        onLaunchGame = { gameId -> vm.launchTrackedGame(gameId) },
+                                                        onStartManualTimer = { gameId -> vm.startManualTimer(gameId) }
+                                                    )
 
-                                    1 -> DashboardScreen(
-                                        uiState = uiState,
-                                        onShowToast = { vm.showToast(it) },
-                                        onOpenRecommendPoster = { onRecommendationIdsChange(emptySet()) },
-                                        onGameClick = { onSelectedGameChange(it) },
-                                        onEnsureBrandProfile = { vm.ensureBrandProfile(it) },
-                                        onRefreshBrandProfile = { vm.ensureBrandProfile(it, forceRefresh = true) }
-                                    )
+                                                    1 -> DashboardScreen(
+                                                        uiState = uiState,
+                                                        onShowToast = { vm.showToast(it) },
+                                                        onOpenRecommendPoster = { onRecommendationIdsChange(emptySet()) },
+                                                        onGameClick = { onSelectedGameChange(it) },
+                                                        onEnsureBrandProfile = { vm.ensureBrandProfile(it) },
+                                                        onRefreshBrandProfile = { vm.ensureBrandProfile(it, forceRefresh = true) }
+                                                    )
 
-                                    2 -> SettingsScreen(
-                                        uiState = uiState,
-                                        onUpdateSettings = { vm.updateSettings(it) },
-                                        onTestWebDav = { vm.testWebDavConnection(it) },
-                                        onSyncWebDav = { mode, cfg -> vm.syncWithWebDav(mode = mode, overrideSettings = cfg) },
-                                        onBuildBackupJson = { vm.buildBackupJson() },
-                                        onBuildCsvText = { vm.buildCsvText() },
-                                        onImportBackupJson = { raw, merge -> vm.importBackupJson(raw, merge) },
-                                        onRestoreSamples = { vm.restoreSampleGames() },
-                                        onShowToast = { vm.showToast(it) },
-                                        onClearAll = { vm.clearAllGames() }
-                                    )
+                                                    else -> SettingsScreen(
+                                                        uiState = uiState,
+                                                        onUpdateSettings = { vm.updateSettings(it) },
+                                                        onTestWebDav = { vm.testWebDavConnection(it) },
+                                                        onSyncWebDav = { mode, cfg -> vm.syncWithWebDav(mode = mode, overrideSettings = cfg) },
+                                                        onBuildBackupJson = { vm.buildBackupJson() },
+                                                        onBuildCsvText = { vm.buildCsvText() },
+                                                        onImportBackupJson = { raw, merge -> vm.importBackupJson(raw, merge) },
+                                                        onRestoreSamples = { vm.restoreSampleGames() },
+                                                        onShowToast = { vm.showToast(it) },
+                                                        onClearAll = { vm.clearAllGames() }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+
+            AllClearCelebrationOverlay(triggerKey = uiState.allClearCelebrationTick)
         }
 
         if (showAddDialog) {
@@ -519,7 +568,7 @@ private fun DesktopSidebar(
                     }
                 }
                 Text(
-                    text = "Windows 桌面版 · v1.4.0",
+                    text = "Windows 桌面版 · v1.4.1",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 6.dp, top = 2.dp)
@@ -567,7 +616,12 @@ private fun DesktopSidebar(
 
             // Footer: Live Tracking Banner + Stats + Quick Cloud Sync + Theme Toggle
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (activeSession != null) {
+                AnimatedVisibility(
+                    visible = activeSession != null,
+                    enter = expandVertically() + fadeIn(tween(220)),
+                    exit = shrinkVertically() + fadeOut(tween(180))
+                ) {
+                    activeSession?.let { session ->
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = GoogleGreen.copy(alpha = 0.11f),
@@ -584,25 +638,25 @@ private fun DesktopSidebar(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = if (activeSession.isPaused) "计时已暂停" else "● 正在游玩",
+                                    text = if (session.isPaused) "计时已暂停" else "● 正在游玩",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = GoogleGreen
                                 )
                                 Text(
-                                    text = GameDomainLogic.formatTimerClock(activeSession.displayElapsedSeconds),
+                                    text = GameDomainLogic.formatTimerClock(session.displayElapsedSeconds),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                             Text(
-                                text = activeSession.gameTitle,
+                                text = session.gameTitle,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable { onOpenTrackedGame(activeSession.gameId) }
+                                modifier = Modifier.clickable { onOpenTrackedGame(session.gameId) }
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -611,8 +665,8 @@ private fun DesktopSidebar(
                             ) {
                                 IconButton(onClick = onToggleTimerPause, modifier = Modifier.size(28.dp)) {
                                     Icon(
-                                        imageVector = if (activeSession.isPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
-                                        contentDescription = if (activeSession.isPaused) "继续" else "暂停",
+                                        imageVector = if (session.isPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                                        contentDescription = if (session.isPaused) "继续" else "暂停",
                                         tint = GoogleGreen,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -635,6 +689,7 @@ private fun DesktopSidebar(
                                 }
                             }
                         }
+                    }
                     }
                 }
 
@@ -749,9 +804,19 @@ private fun SidebarNavItem(
     icon: ImageVector,
     onClick: () -> Unit
 ) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        animationSpec = tween(180),
+        label = "nav_bg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        animationSpec = tween(180),
+        label = "nav_content"
+    )
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        color = bgColor,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
@@ -772,7 +837,7 @@ private fun SidebarNavItem(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                color = contentColor
             )
         }
     }

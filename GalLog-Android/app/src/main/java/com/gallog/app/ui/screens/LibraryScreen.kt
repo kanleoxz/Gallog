@@ -1,12 +1,20 @@
 package com.gallog.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,7 +64,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -91,9 +98,13 @@ import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
+import com.gallog.app.ui.components.AnimatedRouteProgressBar
 import com.gallog.app.ui.components.BrandProfileCard
 import com.gallog.app.ui.components.EditGameInfoDialog
 import com.gallog.app.ui.components.GalLogImage
+import com.gallog.app.ui.components.GalLogMotion
+import com.gallog.app.ui.components.bouncyScale
+import com.gallog.app.ui.components.galLogSharedCover
 import com.gallog.app.ui.theme.GoogleAmber
 import com.gallog.app.ui.theme.GoogleBlue
 import com.gallog.app.ui.theme.GoogleGreen
@@ -177,7 +188,14 @@ fun LibraryScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        if (isMultiSelectMode) {
+        AnimatedContent(
+            targetState = isMultiSelectMode,
+            transitionSpec = {
+                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+            },
+            label = "library_header_mode"
+        ) { multiSelectActive ->
+        if (multiSelectActive) {
             // Google Material 3 Contextual Action Bar for multi-select batch editing
             Surface(color = MaterialTheme.colorScheme.primaryContainer) {
                 Row(
@@ -645,6 +663,7 @@ fun LibraryScreen(
                 }
             }
         }
+        }
 
         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -669,39 +688,64 @@ fun LibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (activeBrand != null) {
-                    item(key = "brand_header_$activeBrand") {
+                    item(key = "brand_header_$activeBrand", contentType = "brand_profile") {
                         LaunchedEffect(activeBrand) {
                             onEnsureBrandProfile(activeBrand)
                         }
-                        BrandProfileCard(
-                            brandName = activeBrand,
-                            brandGames = uiState.filteredGames,
-                            profile = uiState.brandProfiles[activeBrand],
-                            isLoading = activeBrand in uiState.loadingBrands,
-                            onRefresh = { onRefreshBrandProfile(activeBrand) }
-                        )
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(180),
+                                fadeOutSpec = tween(140),
+                                placementSpec = GalLogMotion.ItemPlacementSpring
+                            )
+                        ) {
+                            BrandProfileCard(
+                                brandName = activeBrand,
+                                brandGames = uiState.filteredGames,
+                                profile = uiState.brandProfiles[activeBrand],
+                                isLoading = activeBrand in uiState.loadingBrands,
+                                onRefresh = { onRefreshBrandProfile(activeBrand) }
+                            )
+                        }
                     }
                 }
 
                 if (groupedByBrand.isNotEmpty()) {
                     groupedByBrand.forEach { (brandName, brandGames) ->
-                        item(key = "brand_group_$brandName") {
+                        item(key = "brand_group_$brandName", contentType = "brand_profile") {
                             LaunchedEffect(brandName) {
                                 onEnsureBrandProfile(brandName)
                             }
-                            BrandProfileCard(
-                                brandName = brandName,
-                                brandGames = brandGames,
-                                profile = uiState.brandProfiles[brandName],
-                                isLoading = brandName in uiState.loadingBrands,
-                                onRefresh = { onRefreshBrandProfile(brandName) }
-                            )
+                            Box(
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(180),
+                                    fadeOutSpec = tween(140),
+                                    placementSpec = GalLogMotion.ItemPlacementSpring
+                                )
+                            ) {
+                                BrandProfileCard(
+                                    brandName = brandName,
+                                    brandGames = brandGames,
+                                    profile = uiState.brandProfiles[brandName],
+                                    isLoading = brandName in uiState.loadingBrands,
+                                    onRefresh = { onRefreshBrandProfile(brandName) }
+                                )
+                            }
                         }
-                        items(brandGames, key = { it.id }) { game ->
+                        items(
+                            items = brandGames,
+                            key = { it.id },
+                            contentType = { "game_card" }
+                        ) { game ->
                             GameLibraryCard(
                                 game = game,
                                 isMultiSelectMode = isMultiSelectMode,
                                 isSelected = game.id in selectedIds,
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(180),
+                                    fadeOutSpec = tween(140),
+                                    placementSpec = GalLogMotion.ItemPlacementSpring
+                                ),
                                 onClick = {
                                     if (isMultiSelectMode) {
                                         toggleSelection(game.id)
@@ -721,11 +765,20 @@ fun LibraryScreen(
                         }
                     }
                 } else {
-                    items(uiState.filteredGames, key = { it.id }) { game ->
+                    items(
+                        items = uiState.filteredGames,
+                        key = { it.id },
+                        contentType = { "game_card" }
+                    ) { game ->
                         GameLibraryCard(
                             game = game,
                             isMultiSelectMode = isMultiSelectMode,
                             isSelected = game.id in selectedIds,
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(180),
+                                fadeOutSpec = tween(140),
+                                placementSpec = GalLogMotion.ItemPlacementSpring
+                            ),
                             onClick = {
                                 if (isMultiSelectMode) {
                                     toggleSelection(game.id)
@@ -1120,32 +1173,47 @@ private fun GameLibraryCard(
     game: GameEntry,
     isMultiSelectMode: Boolean,
     isSelected: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val statusColor = Color(game.status.colorHex)
-    val activeRoutes = game.characters.filter { it.status == RouteStatus.IN_PROGRESS }
+    val activeRoutes = remember(game.characters) {
+        game.characters.filter { it.status == RouteStatus.IN_PROGRESS }
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        animationSpec = tween(180),
+        label = "card_border"
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(180),
+        label = "card_container"
+    )
 
     OutlinedCard(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .bouncyScale(interactionSource)
             .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
             width = if (isSelected) 2.dp else 1.dp,
-            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+            color = borderColor
         ),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = if (isSelected) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-            } else {
-                MaterialTheme.colorScheme.surface
-            }
-        )
+        colors = CardDefaults.outlinedCardColors(containerColor = containerColor)
     ) {
         Row(
             modifier = Modifier
@@ -1154,6 +1222,7 @@ private fun GameLibraryCard(
         ) {
             Box(
                 modifier = Modifier
+                    .galLogSharedCover("cover_${game.id}")
                     .width(82.dp)
                     .height(114.dp)
                     .clip(RoundedCornerShape(12.dp))
@@ -1341,14 +1410,13 @@ private fun GameLibraryCard(
                         )
                     }
                     Spacer(modifier = Modifier.height(5.dp))
-                    LinearProgressIndicator(
-                        progress = { game.routeProgressRatio },
+                    AnimatedRouteProgressBar(
+                        progress = game.routeProgressRatio,
+                        color = statusColor,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(5.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = statusColor,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
                 }
             }

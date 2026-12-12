@@ -31,13 +31,13 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run unit tests
-        run: ./gradlew testDebugUnitTest
+        run: ./gradlew testDebugUnitTest testReleaseUnitTest --console=plain
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug
+      - name: Build Release R8 APK
+        run: ./gradlew assembleRelease --console=plain
 
-      - name: Upload Debug APK
+      - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
           name: GalLog-Android-APK
-          path: GalLog-Android/app/build/outputs/apk/debug/app-debug.apk
+          path: GalLog-Android/app/build/outputs/apk/release/app-release.apk
