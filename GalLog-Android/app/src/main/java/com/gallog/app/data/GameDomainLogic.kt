@@ -14,7 +14,8 @@ data class RecommendationPosterOptions(
 enum class CalendarEventType(val label: String, val sortOrder: Int) {
     GAME_CLEARED("游戏通关", 0),
     ROUTE_CLEARED("角色线通关", 1),
-    GAME_STARTED("开始游玩", 2)
+    GAME_STARTED("开始游玩", 2),
+    PLAY_SESSION("游玩记录", 3)
 }
 
 data class CalendarEvent(
@@ -321,6 +322,24 @@ object GameDomainLogic {
                     )
                 )
             }
+            if (game.playSessions.isNotEmpty()) {
+                val byDate = game.playSessions
+                    .filter { isoDateRegex.matches(it.date.trim()) && it.durationSeconds > 0L }
+                    .groupBy { it.date.trim() }
+                for ((sessionDate, list) in byDate) {
+                    val totalSec = list.sumOf { it.durationSeconds }
+                    events.add(
+                        CalendarEvent(
+                            date = sessionDate,
+                            type = CalendarEventType.PLAY_SESSION,
+                            gameId = game.id,
+                            gameTitle = game.title,
+                            detail = formatDurationHuman(totalSec),
+                            brand = game.brand.trim()
+                        )
+                    )
+                }
+            }
         }
         return events.sortedWith(
             compareByDescending<CalendarEvent> { it.date }
@@ -328,6 +347,62 @@ object GameDomainLogic {
                 .thenBy { it.gameTitle }
                 .thenBy { it.detail }
         )
+    }
+
+    /**
+     * Records a completed gameplay tracking session on a [GameEntry], adding rounded hours
+     * (minimum +0.1h for any recorded session), appending to [GameEntry.playSessions],
+     * stamping [GameEntry.startDate] if blank, and moving WISHLIST/ON_HOLD -> PLAYING.
+     */
+    fun applyRecordedPlaySession(
+        game: GameEntry,
+        session: PlaySession,
+        nowMs: Long = session.endedAt
+    ): GameEntry {
+        if (session.durationSeconds <= 0L) return game
+        val addedHours = ((session.durationSeconds / 3600.0) * 10.0)
+            .let { kotlin.math.round(it) / 10.0 }
+            .coerceAtLeast(0.1)
+            .toFloat()
+        val updatedHours = (((game.playHours + addedHours) * 10f).let { kotlin.math.round(it) } / 10f)
+        val updatedStatus = if (game.status == GameStatus.WISHLIST || game.status == GameStatus.ON_HOLD) {
+            GameStatus.PLAYING
+        } else {
+            game.status
+        }
+        val updatedStart = game.startDate.ifBlank { session.date }
+        val updatedSessions = (listOf(session) + game.playSessions.filterNot { it.id == session.id })
+            .sortedByDescending { it.startedAt }
+            .take(500)
+        return game.copy(
+            playHours = updatedHours,
+            status = updatedStatus,
+            startDate = updatedStart,
+            lastPlayedAt = maxOf(game.lastPlayedAt, session.endedAt),
+            playSessions = updatedSessions,
+            updatedAt = nowMs
+        )
+    }
+
+    fun formatDurationHuman(totalSeconds: Long): String {
+        val safe = totalSeconds.coerceAtLeast(0L)
+        val hours = safe / 3600
+        val minutes = (safe % 3600) / 60
+        val seconds = safe % 60
+        return when {
+            hours > 0 && minutes > 0 -> "${hours}小时${minutes}分"
+            hours > 0 -> "${hours}小时"
+            minutes > 0 -> "${minutes}分钟"
+            else -> "${seconds}秒"
+        }
+    }
+
+    fun formatTimerClock(totalSeconds: Long): String {
+        val safe = totalSeconds.coerceAtLeast(0L)
+        val hours = safe / 3600
+        val minutes = (safe % 3600) / 60
+        val seconds = safe % 60
+        return String.format(java.util.Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
     }
 
     const val UNASSIGNED_BRAND_LABEL = "未分类会社"

@@ -37,8 +37,11 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -89,6 +92,7 @@ import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
+import com.gallog.app.ui.components.BindGameExecutableDialog
 import com.gallog.app.ui.components.BrandProfileCard
 import com.gallog.app.ui.components.EditGameInfoDialog
 import com.gallog.app.ui.components.GalLogImage
@@ -97,11 +101,13 @@ import com.gallog.app.ui.theme.GoogleGreen
 import com.gallog.app.ui.theme.GoogleRed
 import com.gallog.app.ui.viewmodel.GalLogUiState
 import com.gallog.app.ui.viewmodel.SortOption
+import com.gallog.desktop.platform.ActiveTrackingSession
 import java.util.Locale
 
 @Composable
 fun LibraryScreen(
     uiState: GalLogUiState,
+    activeTrackingSession: ActiveTrackingSession? = null,
     onStatusFilterChange: (GameStatus?) -> Unit,
     onBrandFilterChange: (String?) -> Unit = {},
     onToggleGroupByBrand: () -> Unit = {},
@@ -120,12 +126,16 @@ fun LibraryScreen(
     onBatchUpdateStatus: (Set<String>, GameStatus) -> Unit = { _, _ -> },
     onBatchDelete: (Set<String>) -> Unit = {},
     onSelectionModeChange: (Boolean) -> Unit = {},
-    onOpenRecommendPoster: (Set<String>) -> Unit = {}
+    onOpenRecommendPoster: (Set<String>) -> Unit = {},
+    onBindExecutable: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onLaunchGame: (String) -> Unit = {},
+    onStartManualTimer: (String) -> Unit = {}
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var useGridLayout by remember { mutableStateOf(true) }
 
     var editingGame by remember { mutableStateOf<GameEntry?>(null) }
+    var bindingGame by remember { mutableStateOf<GameEntry?>(null) }
     var deleteConfirmGame by remember { mutableStateOf<GameEntry?>(null) }
 
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -763,11 +773,15 @@ fun LibraryScreen(
                                 GameCardRow(
                                     rowGames = rowGames,
                                     columns = columns,
+                                    activeTrackingSession = activeTrackingSession,
                                     isMultiSelectMode = isMultiSelectMode,
                                     selectedIds = selectedIds,
                                     isEnrichingArtwork = uiState.isEnrichingArtwork,
                                     onClick = { id -> if (isMultiSelectMode) toggleSelection(id) else onGameClick(id) },
                                     onEdit = { editingGame = it },
+                                    onBind = { bindingGame = it },
+                                    onLaunch = onLaunchGame,
+                                    onStartManualTimer = onStartManualTimer,
                                     onQuickStatus = onQuickStatusChange,
                                     onEnrich = onEnrichArtwork,
                                     onRecommend = { id -> onOpenRecommendPoster(setOf(id)) },
@@ -785,11 +799,15 @@ fun LibraryScreen(
                             GameCardRow(
                                 rowGames = rowGames,
                                 columns = columns,
+                                activeTrackingSession = activeTrackingSession,
                                 isMultiSelectMode = isMultiSelectMode,
                                 selectedIds = selectedIds,
                                 isEnrichingArtwork = uiState.isEnrichingArtwork,
                                 onClick = { id -> if (isMultiSelectMode) toggleSelection(id) else onGameClick(id) },
                                 onEdit = { editingGame = it },
+                                onBind = { bindingGame = it },
+                                onLaunch = onLaunchGame,
+                                onStartManualTimer = onStartManualTimer,
                                 onQuickStatus = onQuickStatusChange,
                                 onEnrich = onEnrichArtwork,
                                 onRecommend = { id -> onOpenRecommendPoster(setOf(id)) },
@@ -816,6 +834,17 @@ fun LibraryScreen(
                 if (isMultiSelectMode) {
                     exitMultiSelect()
                 }
+            }
+        )
+    }
+
+    bindingGame?.let { target ->
+        BindGameExecutableDialog(
+            game = target,
+            onDismiss = { bindingGame = null },
+            onSave = { exe, proc, args ->
+                onBindExecutable(target.id, exe, proc, args)
+                bindingGame = null
             }
         )
     }
@@ -862,11 +891,15 @@ fun LibraryScreen(
 private fun GameCardRow(
     rowGames: List<GameEntry>,
     columns: Int,
+    activeTrackingSession: ActiveTrackingSession?,
     isMultiSelectMode: Boolean,
     selectedIds: Set<String>,
     isEnrichingArtwork: Boolean,
     onClick: (String) -> Unit,
     onEdit: (GameEntry) -> Unit,
+    onBind: (GameEntry) -> Unit,
+    onLaunch: (String) -> Unit,
+    onStartManualTimer: (String) -> Unit,
     onQuickStatus: (String, GameStatus) -> Unit,
     onEnrich: (String) -> Unit,
     onRecommend: (String) -> Unit,
@@ -881,11 +914,15 @@ private fun GameCardRow(
             Box(modifier = Modifier.weight(1f)) {
                 GameLibraryCard(
                     game = game,
+                    trackingSession = activeTrackingSession?.takeIf { it.gameId == game.id },
                     isMultiSelectMode = isMultiSelectMode,
                     isSelected = game.id in selectedIds,
                     isEnrichingArtwork = isEnrichingArtwork,
                     onClick = { onClick(game.id) },
                     onEdit = { onEdit(game) },
+                    onBind = { onBind(game) },
+                    onLaunch = { onLaunch(game.id) },
+                    onStartManualTimer = { onStartManualTimer(game.id) },
                     onQuickStatus = { st -> onQuickStatus(game.id, st) },
                     onEnrich = { onEnrich(game.id) },
                     onRecommend = { onRecommend(game.id) },
@@ -904,11 +941,15 @@ private fun GameCardRow(
 @Composable
 private fun GameLibraryCard(
     game: GameEntry,
+    trackingSession: ActiveTrackingSession?,
     isMultiSelectMode: Boolean,
     isSelected: Boolean,
     isEnrichingArtwork: Boolean,
     onClick: () -> Unit,
     onEdit: () -> Unit,
+    onBind: () -> Unit,
+    onLaunch: () -> Unit,
+    onStartManualTimer: () -> Unit,
     onQuickStatus: (GameStatus) -> Unit,
     onEnrich: () -> Unit,
     onRecommend: () -> Unit,
@@ -1063,6 +1104,33 @@ private fun GameLibraryCard(
                                     expanded = menuExpanded,
                                     onDismissRequest = { menuExpanded = false }
                                 ) {
+                                    if (game.executablePath.isNotBlank()) {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(Icons.Outlined.PlayArrow, null, tint = GoogleGreen, modifier = Modifier.size(18.dp)) },
+                                            text = { Text("一键启动游戏并计时", color = GoogleGreen, fontWeight = FontWeight.Medium) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onLaunch()
+                                            }
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Outlined.Link, null, modifier = Modifier.size(18.dp)) },
+                                        text = { Text(if (game.hasLauncherBinding) "修改 .exe / 自动计时绑定" else "绑定 .exe 自动计时") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onBind()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Outlined.Timer, null, modifier = Modifier.size(18.dp)) },
+                                        text = { Text("开始手动计时") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onStartManualTimer()
+                                        }
+                                    )
+                                    HorizontalDivider()
                                     DropdownMenuItem(
                                         leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(18.dp)) },
                                         text = { Text("编辑作品信息") },
@@ -1190,7 +1258,25 @@ private fun GameLibraryCard(
                         }
                     }
 
-                    if (activeRoutes.isNotEmpty()) {
+                    if (trackingSession != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = GoogleGreen.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = if (trackingSession.isPaused) {
+                                    "已暂停 ${GameDomainLogic.formatTimerClock(trackingSession.displayElapsedSeconds)}"
+                                } else {
+                                    "● 游玩计时中 ${GameDomainLogic.formatTimerClock(trackingSession.displayElapsedSeconds)}"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = GoogleGreen,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (activeRoutes.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "推进中：${activeRoutes.joinToString("、") { it.name }}",

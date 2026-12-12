@@ -40,13 +40,19 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -103,6 +109,7 @@ import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.RouteStatus
+import com.gallog.app.ui.components.BindGameExecutableDialog
 import com.gallog.app.ui.components.EditGameInfoDialog
 import com.gallog.app.ui.components.GalLogImage
 import com.gallog.app.ui.components.PosterPreviewDialog
@@ -111,6 +118,7 @@ import com.gallog.app.ui.theme.GoogleAmber
 import com.gallog.app.ui.theme.GoogleBlue
 import com.gallog.app.ui.theme.GoogleGreen
 import com.gallog.app.ui.theme.GoogleRed
+import com.gallog.desktop.platform.ActiveTrackingSession
 import com.gallog.desktop.platform.WindowsPlatform
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -123,6 +131,7 @@ import kotlin.math.roundToInt
 fun GameDetailScreen(
     game: GameEntry,
     isEnrichingArtwork: Boolean,
+    activeTrackingSession: ActiveTrackingSession? = null,
     snackbarHostState: SnackbarHostState,
     onShowToast: (String) -> Unit,
     onBack: () -> Unit,
@@ -130,6 +139,11 @@ fun GameDetailScreen(
     onUpdateReview: (String) -> Unit,
     onEnrichArtwork: () -> Unit,
     onDeleteGame: () -> Unit,
+    onBindExecutable: (String, String, String) -> Unit = { _, _, _ -> },
+    onLaunchGame: () -> Unit = {},
+    onStartManualTimer: () -> Unit = {},
+    onToggleTimerPause: () -> Unit = {},
+    onStopAndSaveTimer: () -> Unit = {},
     onUpdateRouteStatus: (String, RouteStatus) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onUpdateCharacterNote: (String, String) -> Unit,
@@ -142,6 +156,7 @@ fun GameDetailScreen(
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showEditGameDialog by remember { mutableStateOf(false) }
+    var showBindExeDialog by remember { mutableStateOf(false) }
     var showAddCharDialog by remember { mutableStateOf(false) }
     var showAddTagDialog by remember { mutableStateOf(false) }
     var summaryExpanded by remember(game.id) { mutableStateOf(false) }
@@ -468,6 +483,180 @@ fun GameDetailScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1.7 Windows Game Launcher & Auto Playtime Tracker Card
+        item(key = "launcher_tracker_card") {
+            val activeForThisGame = activeTrackingSession?.takeIf { it.gameId == game.id }
+            val isThisTracking = activeForThisGame != null
+            OutlinedCard(
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isThisTracking) GoogleGreen.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
+                ),
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = if (isThisTracking) {
+                        GoogleGreen.copy(alpha = 0.06f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                )
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Outlined.Timer,
+                                contentDescription = null,
+                                tint = if (isThisTracking) GoogleGreen else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "本地启动与自动计时",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (activeForThisGame != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = GoogleGreen.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = if (activeForThisGame.isPaused) {
+                                        "已暂停 ${GameDomainLogic.formatTimerClock(activeForThisGame.displayElapsedSeconds)}"
+                                    } else {
+                                        "● 计时中 ${GameDomainLogic.formatTimerClock(activeForThisGame.displayElapsedSeconds)}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = GoogleGreen,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    val bindingDesc = when {
+                        game.executablePath.isNotBlank() && game.processName.isNotBlank() ->
+                            "程序：${game.executablePath}（进程：${game.processName}）"
+                        game.executablePath.isNotBlank() ->
+                            "程序：${game.executablePath}"
+                        game.processName.isNotBlank() ->
+                            "监测进程：${game.processName}"
+                        else ->
+                            "尚未绑定本地游戏 .exe，绑定后支持一键启动并在后台自动记录推图时长"
+                    }
+                    Text(
+                        text = bindingDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (activeForThisGame != null) {
+                            FilledTonalButton(
+                                onClick = onToggleTimerPause,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = if (activeForThisGame.isPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (activeForThisGame.isPaused) "继续计时" else "暂停", fontSize = 12.sp)
+                            }
+                            Button(
+                                onClick = onStopAndSaveTimer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("结束并保存", fontSize = 12.sp)
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    if (game.executablePath.isNotBlank()) {
+                                        onLaunchGame()
+                                    } else {
+                                        showBindExeDialog = true
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1.1f)
+                            ) {
+                                Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (game.executablePath.isNotBlank()) "启动游戏" else "绑定并启动", fontSize = 12.sp)
+                            }
+                            FilledTonalButton(
+                                onClick = onStartManualTimer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(0.95f)
+                            ) {
+                                Icon(Icons.Outlined.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("手动计时", fontSize = 12.sp)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { showBindExeDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (game.hasLauncherBinding) "修改绑定" else "绑定程序", fontSize = 12.sp)
+                        }
+                    }
+
+                    if (game.playSessions.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            text = "最近游玩计时记录（共 ${game.playSessions.size} 次）",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            game.playSessions.take(5).forEach { s ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${s.date} · ${s.device}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = GameDomainLogic.formatDurationHuman(s.durationSeconds),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
                                 }
                             }
                         }
@@ -876,6 +1065,17 @@ fun GameDetailScreen(
             onSave = { updated ->
                 onUpdateGame(updated.copy(review = reviewDraft))
                 showEditGameDialog = false
+            }
+        )
+    }
+
+    if (showBindExeDialog) {
+        BindGameExecutableDialog(
+            game = game,
+            onDismiss = { showBindExeDialog = false },
+            onSave = { exe, proc, args ->
+                onBindExecutable(exe, proc, args)
+                showBindExeDialog = false
             }
         )
     }

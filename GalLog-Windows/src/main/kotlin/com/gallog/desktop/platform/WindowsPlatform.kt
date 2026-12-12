@@ -58,6 +58,11 @@ object WindowsPlatform {
         return copyFileToPrivateImage(picked)
     }
 
+    suspend fun pickExecutableFile(): File? = pickOpenFile(
+        title = "选择游戏可执行程序 (.exe / .lnk / .bat)",
+        filterPattern = "*.exe;*.lnk;*.bat;*.cmd"
+    )
+
     suspend fun copyFileToPrivateImage(source: File): String? = withContext(Dispatchers.IO) {
         runCatching {
             if (!source.exists() || !source.isFile) return@runCatching null

@@ -52,6 +52,7 @@ import com.gallog.app.data.GameEntry
 import com.gallog.app.ui.theme.GoogleAmber
 import com.gallog.app.ui.theme.GoogleBlue
 import com.gallog.app.ui.theme.GoogleGreen
+import com.gallog.app.ui.theme.GoogleRed
 import java.util.Calendar
 import java.util.Locale
 
@@ -302,6 +303,7 @@ fun GameCalendarCard(
                                 val hasGameCleared = dayEvents.any { it.type == CalendarEventType.GAME_CLEARED }
                                 val hasRouteCleared = dayEvents.any { it.type == CalendarEventType.ROUTE_CLEARED }
                                 val hasStarted = dayEvents.any { it.type == CalendarEventType.GAME_STARTED }
+                                val hasPlaySession = dayEvents.any { it.type == CalendarEventType.PLAY_SESSION }
 
                                 Box(
                                     modifier = Modifier
@@ -372,6 +374,14 @@ fun GameCalendarCard(
                                                         .background(if (isSelected) Color.White else GoogleAmber)
                                                 )
                                             }
+                                            if (hasPlaySession) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(5.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (isSelected) Color.White else GoogleRed)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -392,6 +402,7 @@ fun GameCalendarCard(
                 CalendarLegendDot(GoogleGreen, "游戏通关")
                 CalendarLegendDot(GoogleBlue, "角色线通关")
                 CalendarLegendDot(GoogleAmber, "开始游玩")
+                CalendarLegendDot(GoogleRed, "游玩计时")
             }
 
             val shownEvents = if (selectedDate != null) {
@@ -481,6 +492,7 @@ private fun CalendarEventRow(
         CalendarEventType.GAME_CLEARED -> GoogleGreen
         CalendarEventType.ROUTE_CLEARED -> GoogleBlue
         CalendarEventType.GAME_STARTED -> GoogleAmber
+        CalendarEventType.PLAY_SESSION -> GoogleRed
     }
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -529,6 +541,7 @@ private fun CalendarEventRow(
                     CalendarEventType.ROUTE_CLEARED -> "通关角色：${event.detail}"
                     CalendarEventType.GAME_CLEARED -> event.detail
                     CalendarEventType.GAME_STARTED -> if (event.brand.isNotBlank()) event.brand else "开坑留念"
+                    CalendarEventType.PLAY_SESSION -> "当日累计游玩：${event.detail}"
                 }
                 Text(
                     text = sub,

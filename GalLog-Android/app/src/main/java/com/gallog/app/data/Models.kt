@@ -43,6 +43,16 @@ data class DimensionRatings(
 )
 
 @Serializable
+data class PlaySession(
+    val id: String = UUID.randomUUID().toString(),
+    val date: String,
+    val startedAt: Long,
+    val endedAt: Long,
+    val durationSeconds: Long,
+    val device: String = "Windows"
+)
+
+@Serializable
 data class CharacterRoute(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -98,7 +108,13 @@ data class GameEntry(
     val sourceName: String = "手动录入",
     val sourceUrl: String = "",
     val characters: List<CharacterRoute> = emptyList(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    // Windows Auto Playtime Tracker fields (preserved cleanly across cross-platform WebDAV sync)
+    val executablePath: String = "",
+    val processName: String = "",
+    val launchArgs: String = "",
+    val lastPlayedAt: Long = 0L,
+    val playSessions: List<PlaySession> = emptyList()
 ) {
     val routeCharacters: List<CharacterRoute>
         get() {
@@ -114,6 +130,9 @@ data class GameEntry(
 
     val routeProgressRatio: Float
         get() = if (routeCharacters.isEmpty()) 0f else clearedRouteCount.toFloat() / routeCharacters.size.toFloat()
+
+    val hasLauncherBinding: Boolean
+        get() = executablePath.isNotBlank() || processName.isNotBlank()
 }
 
 @Serializable
@@ -122,8 +141,24 @@ data class AppSettings(
     val twoDFanCookie: String = "",
     val defaultSource: DataSourceMode = DataSourceMode.AUTO_2DFAN_FIRST,
     val darkTheme: Boolean = false,
-    val playerNickname: String = "Galgame 旅人"
-)
+    val playerNickname: String = "Galgame 旅人",
+    // WebDAV Cloud Sync settings (password is never uploaded to remote cloud JSON)
+    val webDavUrl: String = "",
+    val webDavUsername: String = "",
+    val webDavPassword: String = "",
+    val webDavRemoteFile: String = "gallog_cloud_sync_v1.json",
+    val webDavAutoSync: Boolean = false,
+    val lastSyncAt: Long = 0L,
+    val lastSyncSummary: String = "",
+    // Windows Desktop Auto Tracker & System Tray settings
+    val autoTrackGames: Boolean = true,
+    val minimizeToTray: Boolean = true
+) {
+    val isWebDavConfigured: Boolean
+        get() = webDavUrl.trim().isNotEmpty() &&
+            webDavUsername.trim().isNotEmpty() &&
+            webDavPassword.isNotEmpty()
+}
 
 @Serializable
 data class BrandProfile(
@@ -139,7 +174,8 @@ data class BackupPayload(
     val exportedAt: String = "",
     val settings: AppSettings = AppSettings(),
     val games: List<GameEntry> = emptyList(),
-    val brandProfiles: Map<String, BrandProfile> = emptyMap()
+    val brandProfiles: Map<String, BrandProfile> = emptyMap(),
+    val deletedGameIds: Map<String, Long> = emptyMap()
 )
 
 data class SearchCandidate(

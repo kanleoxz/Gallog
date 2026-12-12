@@ -20,19 +20,28 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.SaveAlt
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -51,10 +60,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gallog.app.data.AppSettings
 import com.gallog.app.data.DataSourceMode
+import com.gallog.app.data.WebDavSyncMode
 import com.gallog.app.ui.viewmodel.GalLogUiState
 import com.gallog.desktop.platform.AppPaths
 import com.gallog.desktop.platform.WindowsPlatform
@@ -70,6 +82,8 @@ import java.util.Locale
 fun SettingsScreen(
     uiState: GalLogUiState,
     onUpdateSettings: (AppSettings) -> Unit,
+    onTestWebDav: (AppSettings) -> Unit = {},
+    onSyncWebDav: (WebDavSyncMode, AppSettings) -> Unit = { _, _ -> },
     onBuildBackupJson: suspend () -> String,
     onBuildCsvText: suspend () -> String,
     onImportBackupJson: (String, Boolean) -> Unit,
@@ -84,7 +98,23 @@ fun SettingsScreen(
     var domain by remember(settings.twoDFanDomain) { mutableStateOf(settings.twoDFanDomain) }
     var cookie by remember(settings.twoDFanCookie) { mutableStateOf(settings.twoDFanCookie) }
     var defaultSource by remember(settings.defaultSource) { mutableStateOf(settings.defaultSource) }
+    var webDavUrl by remember(settings.webDavUrl) { mutableStateOf(settings.webDavUrl) }
+    var webDavUsername by remember(settings.webDavUsername) { mutableStateOf(settings.webDavUsername) }
+    var webDavPassword by remember(settings.webDavPassword) { mutableStateOf(settings.webDavPassword) }
+    var webDavRemoteFile by remember(settings.webDavRemoteFile) { mutableStateOf(settings.webDavRemoteFile) }
+    var webDavAutoSync by remember(settings.webDavAutoSync) { mutableStateOf(settings.webDavAutoSync) }
+    var showWebDavPassword by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
+
+    val buildWebDavCandidate: () -> AppSettings = {
+        settings.copy(
+            webDavUrl = webDavUrl.trim(),
+            webDavUsername = webDavUsername.trim(),
+            webDavPassword = webDavPassword,
+            webDavRemoteFile = webDavRemoteFile.trim().ifBlank { "gallog_cloud_sync_v1.json" },
+            webDavAutoSync = webDavAutoSync
+        )
+    }
 
     val dateSuffix = remember { SimpleDateFormat("yyyyMMdd", Locale.US).format(Date()) }
 
@@ -181,6 +211,279 @@ fun SettingsScreen(
                                 onCheckedChange = { enabled ->
                                     onUpdateSettings(settings.copy(darkTheme = enabled))
                                 }
+                            )
+                        }
+                    }
+                }
+
+                // 1.5 Desktop Auto Playtime Tracker & System Tray
+                item {
+                    SettingsGroupCard(
+                        title = "自动计时与系统托盘（Windows 专属）",
+                        icon = Icons.Outlined.Timer
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "后台自动监测游戏进程并计时",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "检测到已绑定 .exe / 进程启动时自动开始计时，游戏关闭后自动累加总时长并写入游戏日历",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.autoTrackGames,
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings(settings.copy(autoTrackGames = enabled))
+                                }
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "关闭窗口时最小化到系统托盘",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "点击右上角关闭按钮后在右下角托盘静默常驻，持续监测游戏时长（可在托盘右键完全退出）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.minimizeToTray,
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings(settings.copy(minimizeToTray = enabled))
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // 1.8 WebDAV Cross-Platform Cloud Sync
+                item {
+                    SettingsGroupCard(
+                        title = "WebDAV 云同步（Android ↔ Windows）",
+                        icon = Icons.Outlined.Cloud
+                    ) {
+                        Text(
+                            text = "支持坚果云、Nextcloud、Alist 与群晖 NAS。智能双向合并会自动保留 Windows 本机绑定路径并累加两端游玩记录，密码仅存本机不会上传云端。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(
+                                listOf(
+                                    "坚果云" to "https://dav.jianguoyun.com/dav/GalLog",
+                                    "Nextcloud" to "https://your-server/remote.php/dav/files/user/GalLog",
+                                    "Alist / NAS" to "http://192.168.1.100:5244/dav/GalLog"
+                                )
+                            ) { (label, presetUrl) ->
+                                val selected = webDavUrl.trim().equals(presetUrl, ignoreCase = true)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { webDavUrl = presetUrl },
+                                    label = { Text(label, fontSize = 12.sp) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selected,
+                                        borderColor = MaterialTheme.colorScheme.outlineVariant
+                                    )
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = webDavUrl,
+                            onValueChange = { webDavUrl = it },
+                            label = { Text("WebDAV 目录地址") },
+                            placeholder = { Text("https://dav.jianguoyun.com/dav/GalLog") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = webDavUsername,
+                                onValueChange = { webDavUsername = it },
+                                label = { Text("账号 / 邮箱") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = webDavPassword,
+                                onValueChange = { webDavPassword = it },
+                                label = { Text("密码 / 坚果云应用密码") },
+                                singleLine = true,
+                                visualTransformation = if (showWebDavPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showWebDavPassword = !showWebDavPassword }) {
+                                        Icon(
+                                            imageVector = if (showWebDavPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                            contentDescription = if (showWebDavPassword) "隐藏密码" else "显示密码"
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = webDavRemoteFile,
+                            onValueChange = { webDavRemoteFile = it },
+                            label = { Text("云端同步文件名") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "启动与修改后自动云同步",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "开启后启动桌面端、游玩计时结算或编辑记录后自动静默同步",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = webDavAutoSync,
+                                onCheckedChange = { enabled ->
+                                    webDavAutoSync = enabled
+                                    onUpdateSettings(buildWebDavCandidate().copy(webDavAutoSync = enabled))
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                enabled = !uiState.isTestingWebDav && !uiState.isSyncingWebDav,
+                                onClick = { onTestWebDav(buildWebDavCandidate()) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                if (uiState.isTestingWebDav) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Text("测试连接")
+                            }
+                            FilledTonalButton(
+                                enabled = !uiState.isSyncingWebDav,
+                                onClick = { onUpdateSettings(buildWebDavCandidate()) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Text("保存配置")
+                            }
+                            Button(
+                                enabled = !uiState.isSyncingWebDav && !uiState.isTestingWebDav,
+                                onClick = {
+                                    val cand = buildWebDavCandidate()
+                                    onUpdateSettings(cand)
+                                    onSyncWebDav(WebDavSyncMode.SMART_MERGE, cand)
+                                },
+                                modifier = Modifier.weight(1.4f),
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                if (uiState.isSyncingWebDav) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("同步中...")
+                                } else {
+                                    Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("智能双向同步")
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                enabled = !uiState.isSyncingWebDav && !uiState.isTestingWebDav,
+                                onClick = {
+                                    val cand = buildWebDavCandidate()
+                                    onUpdateSettings(cand)
+                                    onSyncWebDav(WebDavSyncMode.PUSH_OVERWRITE, cand)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Icon(Icons.Outlined.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("仅上传覆盖云端")
+                            }
+                            OutlinedButton(
+                                enabled = !uiState.isSyncingWebDav && !uiState.isTestingWebDav,
+                                onClick = {
+                                    val cand = buildWebDavCandidate()
+                                    onUpdateSettings(cand)
+                                    onSyncWebDav(WebDavSyncMode.PULL_MERGE, cand)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("仅从云端拉取合并")
+                            }
+                        }
+
+                        val statusLine = uiState.webDavStatusNote.ifBlank {
+                            if (settings.lastSyncAt > 0L) {
+                                val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(settings.lastSyncAt))
+                                "上次同步 ($timeStr)：${settings.lastSyncSummary}"
+                            } else {
+                                ""
+                            }
+                        }
+                        if (statusLine.isNotBlank()) {
+                            Text(
+                                text = statusLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }

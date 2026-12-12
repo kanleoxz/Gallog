@@ -10,10 +10,15 @@ import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameEntry
 import com.gallog.app.data.GameStatus
 import com.gallog.app.data.LocalRepository
+import com.gallog.app.data.PlaySession
 import com.gallog.app.data.RouteStatus
 import com.gallog.app.data.ScraperService
 import com.gallog.app.data.SearchCandidate
+import com.gallog.app.data.WebDavSyncMode
+import com.gallog.app.data.WebDavSyncService
+import com.gallog.desktop.platform.ActiveTrackingSession
 import com.gallog.desktop.platform.AppPaths
+import com.gallog.desktop.platform.WindowsPlaytimeTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +26,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +47,7 @@ data class GalLogUiState(
     val games: List<GameEntry> = emptyList(),
     val settings: AppSettings = AppSettings(),
     val brandProfiles: Map<String, BrandProfile> = emptyMap(),
+    val deletedGameIds: Map<String, Long> = emptyMap(),
     val loadingBrands: Set<String> = emptySet(),
     val selectedStatusFilter: GameStatus? = null,
     val selectedBrandFilter: String? = null,
@@ -51,6 +58,9 @@ data class GalLogUiState(
     val isSearchingOnline: Boolean = false,
     val isFetchingDetail: Boolean = false,
     val isEnrichingArtwork: Boolean = false,
+    val isSyncingWebDav: Boolean = false,
+    val isTestingWebDav: Boolean = false,
+    val webDavStatusNote: String = "",
     val onlineCandidates: List<SearchCandidate> = emptyList(),
     val onlineStatusMessage: String = "",
     val toastMessage: String? = null
@@ -101,7 +111,9 @@ data class GalLogUiState(
 
 class GalLogViewModel(
     storageDir: File = AppPaths.dataDir,
-    private val scraper: ScraperService = ScraperService()
+    private val scraper: ScraperService = ScraperService(),
+    private val webDav: WebDavSyncService = WebDavSyncService(),
+    enableBackgroundTracker: Boolean = true
 ) {
     private val repository = LocalRepository(storageDir)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -111,6 +123,19 @@ class GalLogViewModel(
 
     private val persistChannel = Channel<BackupPayload>(Channel.CONFLATED)
     private var searchJob: Job? = null
+    private var autoSyncJob: Job? = null
+
+    private val playtimeTracker = WindowsPlaytimeTracker(
+        scope = scope,
+        gamesProvider = { _uiState.value.games },
+        autoTrackEnabledProvider = { !_uiState.value.isLoading && _uiState.value.settings.autoTrackGames },
+        onSessionFinalized = { gameId, session -> recordPlaySession(gameId, session) },
+        onTrackingStarted = { title, isManual ->
+            showToast(if (isManual) "已开启《$title》手动计时" else "检测到《$title》运行，已开始自动计时")
+        }
+    )
+
+    val activeTrackingSession: StateFlow<ActiveTrackingSession?> = playtimeTracker.activeSession
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -120,8 +145,12 @@ class GalLogViewModel(
                     isLoading = false,
                     games = loaded.games,
                     settings = loaded.settings,
-                    brandProfiles = loaded.brandProfiles
+                    brandProfiles = loaded.brandProfiles,
+                    deletedGameIds = loaded.deletedGameIds
                 )
+            }
+            if (loaded.settings.webDavAutoSync && loaded.settings.isWebDavConfigured) {
+                syncWithWebDav(mode = WebDavSyncMode.SMART_MERGE, silent = true)
             }
         }
 
@@ -130,12 +159,17 @@ class GalLogViewModel(
                 repository.saveState(payload)
             }
         }
+
+        if (enableBackgroundTracker) {
+            playtimeTracker.startMonitoring()
+        }
     }
 
     /**
-     * Flushes the latest state synchronously on window exit so no unsaved edits are ever lost.
+     * Finalizes any active playtime session and flushes the latest state synchronously on window exit.
      */
     fun flushAndDispose() {
+        playtimeTracker.stopMonitoringAndFlush()
         val state = _uiState.value
         if (!state.isLoading) {
             runCatching {
@@ -145,7 +179,8 @@ class GalLogViewModel(
                         exportedAt = repository.todayString(),
                         settings = state.settings,
                         games = state.games,
-                        brandProfiles = state.brandProfiles
+                        brandProfiles = state.brandProfiles,
+                        deletedGameIds = state.deletedGameIds
                     )
                 )
             }
@@ -157,7 +192,9 @@ class GalLogViewModel(
     private fun persist(
         games: List<GameEntry>,
         settings: AppSettings,
-        brandProfiles: Map<String, BrandProfile> = _uiState.value.brandProfiles
+        brandProfiles: Map<String, BrandProfile> = _uiState.value.brandProfiles,
+        deletedGameIds: Map<String, Long> = _uiState.value.deletedGameIds,
+        triggerAutoSync: Boolean = true
     ) {
         persistChannel.trySend(
             BackupPayload(
@@ -165,9 +202,24 @@ class GalLogViewModel(
                 exportedAt = repository.todayString(),
                 settings = settings,
                 games = games,
-                brandProfiles = brandProfiles
+                brandProfiles = brandProfiles,
+                deletedGameIds = deletedGameIds
             )
         )
+        if (triggerAutoSync && settings.webDavAutoSync && settings.isWebDavConfigured) {
+            scheduleAutoSync()
+        }
+    }
+
+    private fun scheduleAutoSync() {
+        autoSyncJob?.cancel()
+        autoSyncJob = scope.launch {
+            delay(4_000L)
+            val s = _uiState.value.settings
+            if (s.webDavAutoSync && s.isWebDavConfigured && !_uiState.value.isSyncingWebDav) {
+                syncWithWebDav(mode = WebDavSyncMode.SMART_MERGE, silent = true)
+            }
+        }
     }
 
     private fun sanitizeTagFilter(games: List<GameEntry>, currentTag: String?): String? {
@@ -187,6 +239,166 @@ class GalLogViewModel(
     fun showToast(msg: String) {
         _uiState.update { it.copy(toastMessage = msg) }
     }
+
+    // ==================== Windows Auto Playtime Tracker ====================
+
+    fun bindGameExecutable(gameId: String, executablePath: String, processName: String, launchArgs: String) {
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            val target = state.games.find { it.id == gameId } ?: return@update state
+            val updated = target.copy(
+                executablePath = executablePath.trim(),
+                processName = processName.trim(),
+                launchArgs = launchArgs.trim(),
+                updatedAt = now
+            )
+            val newGames = state.games.map { if (it.id == gameId) updated else it }
+            persist(newGames, state.settings)
+            val msg = if (updated.hasLauncherBinding) {
+                "已为《${target.title}》绑定程序与自动计时"
+            } else {
+                "已解除《${target.title}》的程序绑定"
+            }
+            state.copy(games = newGames, toastMessage = msg)
+        }
+    }
+
+    fun launchTrackedGame(gameId: String) {
+        val target = getGameById(gameId) ?: return
+        scope.launch {
+            playtimeTracker.launchGame(target).onFailure { err ->
+                showToast(err.message ?: "启动游戏失败，请检查程序路径")
+            }
+        }
+    }
+
+    fun startManualTimer(gameId: String) {
+        val target = getGameById(gameId) ?: return
+        playtimeTracker.startManualTimer(target)
+    }
+
+    fun toggleTimerPause() {
+        playtimeTracker.togglePause()
+    }
+
+    fun stopAndSaveTimer() {
+        val session = playtimeTracker.stopAndSave()
+        if (session == null) {
+            showToast("本次计时不足 10 秒，未计入游玩时长")
+        }
+    }
+
+    fun discardTimer() {
+        playtimeTracker.discardSession()
+        showToast("已放弃本次计时")
+    }
+
+    private fun recordPlaySession(gameId: String, session: PlaySession) {
+        _uiState.update { state ->
+            val target = state.games.find { it.id == gameId } ?: return@update state
+            val updated = GameDomainLogic.applyRecordedPlaySession(target, session)
+            val newGames = state.games.map { if (it.id == gameId) updated else it }
+            persist(newGames, state.settings)
+            val durLabel = GameDomainLogic.formatDurationHuman(session.durationSeconds)
+            state.copy(
+                games = newGames,
+                toastMessage = "《${target.title}》本次游玩 $durLabel，已自动计入总时长"
+            )
+        }
+    }
+
+    // ==================== WebDAV Cloud Sync ====================
+
+    fun testWebDavConnection(candidateSettings: AppSettings) {
+        if (_uiState.value.isTestingWebDav) return
+        scope.launch {
+            _uiState.update {
+                it.copy(isTestingWebDav = true, webDavStatusNote = "正在测试 WebDAV 连接...")
+            }
+            val res = webDav.testConnection(candidateSettings)
+            _uiState.update {
+                it.copy(
+                    isTestingWebDav = false,
+                    webDavStatusNote = res.message,
+                    toastMessage = res.message
+                )
+            }
+        }
+    }
+
+    fun syncWithWebDav(
+        mode: WebDavSyncMode = WebDavSyncMode.SMART_MERGE,
+        overrideSettings: AppSettings? = null,
+        silent: Boolean = false
+    ) {
+        if (_uiState.value.isSyncingWebDav) return
+        scope.launch {
+            val baseState = _uiState.value
+            val effectiveSettings = overrideSettings ?: baseState.settings
+            if (!effectiveSettings.isWebDavConfigured) {
+                if (!silent) showToast("请先在设置中填写 WebDAV 服务器地址、用户名和密码")
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    isSyncingWebDav = true,
+                    webDavStatusNote = when (mode) {
+                        WebDavSyncMode.SMART_MERGE -> "正在与 WebDAV 云端智能双向同步..."
+                        WebDavSyncMode.PUSH_OVERWRITE -> "正在上传本地数据覆盖云端..."
+                        WebDavSyncMode.PULL_MERGE -> "正在从 WebDAV 云端拉取并合并..."
+                    }
+                )
+            }
+            val current = _uiState.value
+            val localPayload = BackupPayload(
+                version = 1,
+                exportedAt = repository.timestampString(),
+                settings = effectiveSettings,
+                games = current.games,
+                brandProfiles = current.brandProfiles,
+                deletedGameIds = current.deletedGameIds
+            )
+            val result = webDav.sync(effectiveSettings, localPayload, mode)
+            result.onSuccess { syncRes ->
+                val merged = syncRes.mergedPayload
+                _uiState.update { state ->
+                    persist(
+                        games = merged.games,
+                        settings = merged.settings,
+                        brandProfiles = merged.brandProfiles,
+                        deletedGameIds = merged.deletedGameIds,
+                        triggerAutoSync = false
+                    )
+                    state.copy(
+                        isSyncingWebDav = false,
+                        games = merged.games,
+                        settings = merged.settings,
+                        brandProfiles = merged.brandProfiles,
+                        deletedGameIds = merged.deletedGameIds,
+                        selectedBrandFilter = sanitizeBrandFilter(merged.games, state.selectedBrandFilter),
+                        selectedTagFilter = sanitizeTagFilter(merged.games, state.selectedTagFilter),
+                        webDavStatusNote = syncRes.summary,
+                        toastMessage = if (silent && syncRes.addedFromRemote == 0 && syncRes.updatedFromRemote == 0 && syncRes.deletedByRemote == 0) {
+                            state.toastMessage
+                        } else {
+                            syncRes.summary
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                val msg = "云同步失败：${err.message?.take(60) ?: "请检查网络或账号配置"}"
+                _uiState.update {
+                    it.copy(
+                        isSyncingWebDav = false,
+                        webDavStatusNote = msg,
+                        toastMessage = if (silent) it.toastMessage else msg
+                    )
+                }
+            }
+        }
+    }
+
+    // ==================== Filters, Search & Library Actions ====================
 
     fun setStatusFilter(status: GameStatus?) {
         _uiState.update { it.copy(selectedStatusFilter = status) }
@@ -364,9 +576,11 @@ class GalLogViewModel(
             } else {
                 listOf(updatedEntry) + state.games
             }
-            persist(newGames, state.settings)
+            val cleanedDeleted = state.deletedGameIds - updatedEntry.id
+            persist(newGames, state.settings, deletedGameIds = cleanedDeleted)
             state.copy(
                 games = newGames,
+                deletedGameIds = cleanedDeleted,
                 selectedBrandFilter = sanitizeBrandFilter(newGames, state.selectedBrandFilter),
                 selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter)
             )
@@ -413,16 +627,19 @@ class GalLogViewModel(
 
     fun batchDeleteGames(gameIds: Set<String>) {
         if (gameIds.isEmpty()) return
+        val now = System.currentTimeMillis()
         _uiState.update { state ->
-            val removedCount = state.games.count { it.id in gameIds }
-            if (removedCount == 0) return@update state
+            val removedIds = state.games.filter { it.id in gameIds }.map { it.id }
+            if (removedIds.isEmpty()) return@update state
             val newGames = GameDomainLogic.applyBatchDelete(state.games, gameIds)
-            persist(newGames, state.settings)
+            val newDeleted = state.deletedGameIds + removedIds.associateWith { now }
+            persist(newGames, state.settings, deletedGameIds = newDeleted)
             state.copy(
                 games = newGames,
+                deletedGameIds = newDeleted,
                 selectedBrandFilter = sanitizeBrandFilter(newGames, state.selectedBrandFilter),
                 selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter),
-                toastMessage = "已删除 $removedCount 部作品"
+                toastMessage = "已删除 ${removedIds.size} 部作品"
             )
         }
     }
@@ -441,11 +658,14 @@ class GalLogViewModel(
     }
 
     fun deleteGame(gameId: String) {
+        val now = System.currentTimeMillis()
         _uiState.update { state ->
             val newGames = state.games.filterNot { it.id == gameId }
-            persist(newGames, state.settings)
+            val newDeleted = state.deletedGameIds + (gameId to now)
+            persist(newGames, state.settings, deletedGameIds = newDeleted)
             state.copy(
                 games = newGames,
+                deletedGameIds = newDeleted,
                 selectedBrandFilter = sanitizeBrandFilter(newGames, state.selectedBrandFilter),
                 selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter),
                 toastMessage = "已删除该游戏记录"
@@ -636,7 +856,7 @@ class GalLogViewModel(
 
     fun updateSettings(newSettings: AppSettings) {
         _uiState.update { state ->
-            persist(state.games, newSettings)
+            persist(state.games, newSettings, triggerAutoSync = false)
             state.copy(settings = newSettings, toastMessage = "设置已保存")
         }
     }
@@ -644,7 +864,7 @@ class GalLogViewModel(
     fun toggleDarkTheme() {
         _uiState.update { state ->
             val next = state.settings.copy(darkTheme = !state.settings.darkTheme)
-            persist(state.games, next)
+            persist(state.games, next, triggerAutoSync = false)
             state.copy(settings = next)
         }
     }
@@ -655,9 +875,10 @@ class GalLogViewModel(
             BackupPayload(
                 version = 1,
                 exportedAt = repository.timestampString(),
-                settings = state.settings,
+                settings = state.settings.copy(webDavPassword = ""),
                 games = state.games,
-                brandProfiles = state.brandProfiles
+                brandProfiles = state.brandProfiles,
+                deletedGameIds = state.deletedGameIds
             )
         )
     }
@@ -671,13 +892,29 @@ class GalLogViewModel(
             val payload = repository.parseBackup(rawJson)
             _uiState.update { state ->
                 val finalGames = GameDomainLogic.mergeBackupGames(state.games, payload.games, merge)
-                val finalSettings = if (merge) state.settings else payload.settings
+                val finalSettings = if (merge) {
+                    state.settings
+                } else {
+                    payload.settings.copy(
+                        webDavUrl = state.settings.webDavUrl,
+                        webDavUsername = state.settings.webDavUsername,
+                        webDavPassword = state.settings.webDavPassword,
+                        webDavRemoteFile = state.settings.webDavRemoteFile,
+                        webDavAutoSync = state.settings.webDavAutoSync,
+                        lastSyncAt = state.settings.lastSyncAt,
+                        lastSyncSummary = state.settings.lastSyncSummary,
+                        autoTrackGames = state.settings.autoTrackGames,
+                        minimizeToTray = state.settings.minimizeToTray
+                    )
+                }
                 val finalProfiles = if (merge) state.brandProfiles + payload.brandProfiles else payload.brandProfiles
-                persist(finalGames, finalSettings, finalProfiles)
+                val finalDeleted = if (merge) state.deletedGameIds - finalGames.map { it.id }.toSet() else payload.deletedGameIds
+                persist(finalGames, finalSettings, finalProfiles, finalDeleted)
                 state.copy(
                     games = finalGames,
                     settings = finalSettings,
                     brandProfiles = finalProfiles,
+                    deletedGameIds = finalDeleted,
                     selectedBrandFilter = sanitizeBrandFilter(finalGames, state.selectedBrandFilter),
                     selectedTagFilter = sanitizeTagFilter(finalGames, state.selectedTagFilter),
                     toastMessage = if (merge)
@@ -706,10 +943,13 @@ class GalLogViewModel(
     }
 
     fun clearAllGames() {
+        val now = System.currentTimeMillis()
         _uiState.update { state ->
-            persist(emptyList(), state.settings)
+            val newDeleted = state.deletedGameIds + state.games.associate { it.id to now }
+            persist(emptyList(), state.settings, deletedGameIds = newDeleted)
             state.copy(
                 games = emptyList(),
+                deletedGameIds = newDeleted,
                 selectedBrandFilter = null,
                 selectedTagFilter = null,
                 toastMessage = "已清空游戏库"

@@ -252,6 +252,8 @@ private fun GalLogRoot(vm: GalLogViewModel = viewModel()) {
                             2 -> SettingsScreen(
                                 uiState = uiState,
                                 onUpdateSettings = { vm.updateSettings(it) },
+                                onTestWebDav = { vm.testWebDavConnection(it) },
+                                onSyncWebDav = { mode, cfg -> vm.syncWithWebDav(mode = mode, overrideSettings = cfg) },
                                 onBuildBackupJson = { vm.buildBackupJson() },
                                 onBuildCsvText = { vm.buildCsvText() },
                                 onImportBackupJson = { raw, merge -> vm.importBackupJson(raw, merge) },

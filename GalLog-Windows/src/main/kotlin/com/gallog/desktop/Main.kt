@@ -20,9 +20,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.BarChart
@@ -31,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -59,14 +65,20 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Notification
+import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
+import com.gallog.app.data.GameDomainLogic
 import com.gallog.app.data.GameStatus
+import com.gallog.app.data.WebDavSyncMode
 import com.gallog.app.ui.screens.AddGameDialog
 import com.gallog.app.ui.screens.DashboardScreen
 import com.gallog.app.ui.screens.GameDetailScreen
@@ -79,12 +91,17 @@ import com.gallog.app.ui.theme.GoogleBlue
 import com.gallog.app.ui.theme.GoogleGreen
 import com.gallog.app.ui.theme.GoogleRed
 import com.gallog.app.ui.viewmodel.GalLogViewModel
+import com.gallog.desktop.platform.ActiveTrackingSession
 import com.gallog.desktop.platform.DesktopImageLoader
 import java.awt.Dimension
+import java.awt.SystemTray
 import java.util.Locale
 
 fun main() = application {
     val vm = remember { GalLogViewModel() }
+    val uiState by vm.uiState.collectAsState()
+    val activeTrackingSession by vm.activeTrackingSession.collectAsState()
+
     val windowState = rememberWindowState(
         size = DpSize(1280.dp, 840.dp),
         position = WindowPosition(Alignment.Center)
@@ -98,18 +115,95 @@ fun main() = application {
         }.getOrNull()
     }
 
+    var windowVisible by remember { mutableStateOf(true) }
+    var hasNotifiedTray by remember { mutableStateOf(false) }
     var currentTab by remember { mutableIntStateOf(0) }
     var selectedGameId by remember { mutableStateOf<String?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var recommendationInitialIds by remember { mutableStateOf<Set<String>?>(null) }
 
+    val traySupported = remember { runCatching { SystemTray.isSupported() }.getOrDefault(false) }
+    val trayState = rememberTrayState()
+
+    val quitApplication: () -> Unit = {
+        vm.flushAndDispose()
+        exitApplication()
+    }
+
+    if (traySupported && appIconPainter != null) {
+        val trayTooltip = activeTrackingSession?.let { s ->
+            "GalLog · 正在计时：${s.gameTitle} (${GameDomainLogic.formatTimerClock(s.displayElapsedSeconds)})"
+        } ?: "GalLog · Galgame 游玩进度管理"
+
+        Tray(
+            state = trayState,
+            icon = appIconPainter,
+            tooltip = trayTooltip,
+            onAction = {
+                windowVisible = true
+                windowState.isMinimized = false
+            },
+            menu = {
+                activeTrackingSession?.let { s ->
+                    Item(
+                        text = "正在计时：${s.gameTitle} (${GameDomainLogic.formatTimerClock(s.displayElapsedSeconds)})",
+                        onClick = {
+                            selectedGameId = s.gameId
+                            windowVisible = true
+                            windowState.isMinimized = false
+                        }
+                    )
+                    Item(
+                        text = "结束并保存当前计时",
+                        onClick = { vm.stopAndSaveTimer() }
+                    )
+                    Separator()
+                }
+                Item(
+                    text = "显示 GalLog 主窗口",
+                    onClick = {
+                        windowVisible = true
+                        windowState.isMinimized = false
+                    }
+                )
+                if (uiState.settings.isWebDavConfigured) {
+                    Item(
+                        text = if (uiState.isSyncingWebDav) "正在 WebDAV 同步..." else "立即 WebDAV 云同步",
+                        enabled = !uiState.isSyncingWebDav,
+                        onClick = { vm.syncWithWebDav(WebDavSyncMode.SMART_MERGE) }
+                    )
+                }
+                Separator()
+                Item(
+                    text = "完全退出 GalLog",
+                    onClick = quitApplication
+                )
+            }
+        )
+    }
+
     Window(
         onCloseRequest = {
-            vm.flushAndDispose()
-            exitApplication()
+            if (traySupported && appIconPainter != null && uiState.settings.minimizeToTray) {
+                windowVisible = false
+                if (!hasNotifiedTray) {
+                    hasNotifiedTray = true
+                    trayState.sendNotification(
+                        Notification(
+                            title = "GalLog 已最小化到系统托盘",
+                            message = "后台将继续自动监测已绑定游戏的游玩时长，右键托盘图标可完全退出。"
+                        )
+                    )
+                }
+            } else {
+                quitApplication()
+            }
         },
+        visible = windowVisible,
         state = windowState,
-        title = "GalLog · Galgame 游玩进度管理",
+        title = activeTrackingSession?.let { s ->
+            "GalLog · 正在游玩《${s.gameTitle}》 ${GameDomainLogic.formatTimerClock(s.displayElapsedSeconds)}"
+        } ?: "GalLog · Galgame 游玩进度管理",
         icon = appIconPainter,
         onPreviewKeyEvent = { event ->
             if (event.type == KeyEventType.KeyDown) {
@@ -139,12 +233,19 @@ fun main() = application {
             window.minimumSize = Dimension(920, 620)
         }
 
+        LaunchedEffect(windowVisible) {
+            if (windowVisible) {
+                window.toFront()
+            }
+        }
+
         DisposableEffect(Unit) {
             onDispose { vm.flushAndDispose() }
         }
 
         GalLogDesktopRoot(
             vm = vm,
+            activeTrackingSession = activeTrackingSession,
             currentTab = currentTab,
             onTabChange = { tab ->
                 currentTab = tab
@@ -163,6 +264,7 @@ fun main() = application {
 @Composable
 private fun GalLogDesktopRoot(
     vm: GalLogViewModel,
+    activeTrackingSession: ActiveTrackingSession?,
     currentTab: Int,
     onTabChange: (Int) -> Unit,
     selectedGameId: String?,
@@ -198,8 +300,16 @@ private fun GalLogDesktopRoot(
                 totalGames = uiState.games.size,
                 clearedGames = uiState.games.count { it.status == GameStatus.CLEARED || it.status == GameStatus.ALL_CLEAR },
                 totalHours = uiState.games.sumOf { it.playHours.toDouble() },
+                activeSession = activeTrackingSession,
+                isWebDavConfigured = uiState.settings.isWebDavConfigured,
+                isSyncingWebDav = uiState.isSyncingWebDav,
                 onSelectTab = onTabChange,
                 onOpenAdd = { onShowAddDialogChange(true) },
+                onOpenTrackedGame = { gameId -> onSelectedGameChange(gameId) },
+                onToggleTimerPause = { vm.toggleTimerPause() },
+                onStopAndSaveTimer = { vm.stopAndSaveTimer() },
+                onDiscardTimer = { vm.discardTimer() },
+                onQuickCloudSync = { vm.syncWithWebDav(WebDavSyncMode.SMART_MERGE) },
                 onToggleTheme = { vm.toggleDarkTheme() }
             )
 
@@ -211,6 +321,7 @@ private fun GalLogDesktopRoot(
                     GameDetailScreen(
                         game = activeGame,
                         isEnrichingArtwork = uiState.isEnrichingArtwork,
+                        activeTrackingSession = activeTrackingSession,
                         snackbarHostState = snackbarHostState,
                         onShowToast = { vm.showToast(it) },
                         onBack = { onSelectedGameChange(null) },
@@ -221,6 +332,13 @@ private fun GalLogDesktopRoot(
                             vm.deleteGame(activeGame.id)
                             onSelectedGameChange(null)
                         },
+                        onBindExecutable = { exe, proc, args ->
+                            vm.bindGameExecutable(activeGame.id, exe, proc, args)
+                        },
+                        onLaunchGame = { vm.launchTrackedGame(activeGame.id) },
+                        onStartManualTimer = { vm.startManualTimer(activeGame.id) },
+                        onToggleTimerPause = { vm.toggleTimerPause() },
+                        onStopAndSaveTimer = { vm.stopAndSaveTimer() },
                         onUpdateRouteStatus = { charId, st -> vm.updateRouteStatus(activeGame.id, charId, st) },
                         onToggleFavorite = { charId -> vm.toggleCharacterFavorite(activeGame.id, charId) },
                         onUpdateCharacterNote = { charId, note -> vm.updateCharacterNote(activeGame.id, charId, note) },
@@ -252,6 +370,7 @@ private fun GalLogDesktopRoot(
                                 when (currentTab) {
                                     0 -> LibraryScreen(
                                         uiState = uiState,
+                                        activeTrackingSession = activeTrackingSession,
                                         onStatusFilterChange = { vm.setStatusFilter(it) },
                                         onBrandFilterChange = { vm.setBrandFilter(it) },
                                         onToggleGroupByBrand = { vm.toggleGroupByBrand() },
@@ -272,7 +391,12 @@ private fun GalLogDesktopRoot(
                                         onDeleteGame = { gameId -> vm.deleteGame(gameId) },
                                         onBatchUpdateStatus = { ids, status -> vm.batchUpdateGameStatus(ids, status) },
                                         onBatchDelete = { ids -> vm.batchDeleteGames(ids) },
-                                        onOpenRecommendPoster = { preselected -> onRecommendationIdsChange(preselected) }
+                                        onOpenRecommendPoster = { preselected -> onRecommendationIdsChange(preselected) },
+                                        onBindExecutable = { gameId, exe, proc, args ->
+                                            vm.bindGameExecutable(gameId, exe, proc, args)
+                                        },
+                                        onLaunchGame = { gameId -> vm.launchTrackedGame(gameId) },
+                                        onStartManualTimer = { gameId -> vm.startManualTimer(gameId) }
                                     )
 
                                     1 -> DashboardScreen(
@@ -287,6 +411,8 @@ private fun GalLogDesktopRoot(
                                     2 -> SettingsScreen(
                                         uiState = uiState,
                                         onUpdateSettings = { vm.updateSettings(it) },
+                                        onTestWebDav = { vm.testWebDavConnection(it) },
+                                        onSyncWebDav = { mode, cfg -> vm.syncWithWebDav(mode = mode, overrideSettings = cfg) },
                                         onBuildBackupJson = { vm.buildBackupJson() },
                                         onBuildCsvText = { vm.buildCsvText() },
                                         onImportBackupJson = { raw, merge -> vm.importBackupJson(raw, merge) },
@@ -344,14 +470,22 @@ private fun DesktopSidebar(
     totalGames: Int,
     clearedGames: Int,
     totalHours: Double,
+    activeSession: ActiveTrackingSession?,
+    isWebDavConfigured: Boolean,
+    isSyncingWebDav: Boolean,
     onSelectTab: (Int) -> Unit,
     onOpenAdd: () -> Unit,
+    onOpenTrackedGame: (String) -> Unit,
+    onToggleTimerPause: () -> Unit,
+    onStopAndSaveTimer: () -> Unit,
+    onDiscardTimer: () -> Unit,
+    onQuickCloudSync: () -> Unit,
     onToggleTheme: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
-            .width(216.dp)
+            .width(224.dp)
             .fillMaxHeight()
     ) {
         Column(
@@ -385,7 +519,7 @@ private fun DesktopSidebar(
                     }
                 }
                 Text(
-                    text = "Windows 桌面版 · v1.3.0",
+                    text = "Windows 桌面版 · v1.4.0",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 6.dp, top = 2.dp)
@@ -424,15 +558,86 @@ private fun DesktopSidebar(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 SidebarNavItem(
-                    label = "设置与备份",
+                    label = "设置与同步",
                     selected = currentTab == 2,
                     icon = if (currentTab == 2) Icons.Rounded.Settings else Icons.Outlined.Settings,
                     onClick = { onSelectTab(2) }
                 )
             }
 
-            // Footer: Mini Stats + Theme Toggle
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Footer: Live Tracking Banner + Stats + Quick Cloud Sync + Theme Toggle
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (activeSession != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = GoogleGreen.copy(alpha = 0.11f),
+                        border = BorderStroke(1.dp, GoogleGreen.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (activeSession.isPaused) "计时已暂停" else "● 正在游玩",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = GoogleGreen
+                                )
+                                Text(
+                                    text = GameDomainLogic.formatTimerClock(activeSession.displayElapsedSeconds),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Text(
+                                text = activeSession.gameTitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { onOpenTrackedGame(activeSession.gameId) }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = onToggleTimerPause, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        imageVector = if (activeSession.isPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                                        contentDescription = if (activeSession.isPaused) "继续" else "暂停",
+                                        tint = GoogleGreen,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                IconButton(onClick = onStopAndSaveTimer, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Stop,
+                                        contentDescription = "结束并保存",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                IconButton(onClick = onDiscardTimer, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "放弃本次计时",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -459,6 +664,40 @@ private fun DesktopSidebar(
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+
+                if (isWebDavConfigured) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !isSyncingWebDav, onClick = onQuickCloudSync)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isSyncingWebDav) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Sync,
+                                    contentDescription = "云同步",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = if (isSyncingWebDav) "正在 WebDAV 同步..." else "立即云同步",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                     }
                 }
 
