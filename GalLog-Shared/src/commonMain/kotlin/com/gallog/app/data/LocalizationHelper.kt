@@ -1,13 +1,19 @@
 package com.gallog.app.data
 
-import android.os.Build
-import java.util.Locale
+import kotlin.concurrent.Volatile
 
 /**
  * Resolves Chinese-first display titles/names with Japanese + English subtitles,
  * and maps VNDB English tags into concise Chinese Galgame tags.
  */
 object LocalizationHelper {
+
+    /**
+     * Optional platform-specific Traditional->Simplified transliterator hook (e.g. Android ICU API 29+).
+     * Leaves JVM desktop and unit tests 100% deterministic when unset.
+     */
+    @Volatile
+    var platformSimplifiedTransliterator: ((String) -> String)? = null
 
     /**
      * Resolves a game's primary Chinese title and combined Japanese/English subtitle.
@@ -114,7 +120,7 @@ object LocalizationHelper {
     }
 
     private fun normalizeCompare(s: String): String =
-        s.lowercase(Locale.ROOT)
+        s.lowercase()
             .replace('＊', '*')
             .replace('・', '·')
             .replace('　', ' ')
@@ -159,9 +165,8 @@ object LocalizationHelper {
     }
 
     /**
-     * Converts Japanese Shinjitai & Traditional Chinese characters to Simplified Chinese.
-     * Uses Android's built-in ICU Traditional-Simplified transliterator on API 29+ after Shinjitai mapping,
-     * with a comprehensive embedded lookup table so JVM unit tests and API 26-28 work identically.
+     * Converts Japanese Shinjitai & Traditional Chinese characters to Simplified Chinese
+     * using the embedded lookup table so JVM desktop and unit tests behave deterministically.
      */
     fun toSimplifiedChinese(input: String): String {
         if (input.isEmpty()) return ""
@@ -170,13 +175,8 @@ object LocalizationHelper {
             sb.append(KANJI_TO_SIMPLIFIED[ch] ?: ch)
         }
         val mapped = sb.toString()
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                android.icu.text.Transliterator.getInstance("Traditional-Simplified").transliterate(mapped)
-            } else {
-                mapped
-            }
-        }.getOrDefault(mapped)
+        val hook = platformSimplifiedTransliterator ?: return mapped
+        return runCatching { hook(mapped) }.getOrDefault(mapped)
     }
 
     private fun isCjkOrKana(ch: Char): Boolean {
@@ -197,7 +197,7 @@ object LocalizationHelper {
 
         for ((rawName, rating) in sorted) {
             if (rating < 1.2) continue
-            val lower = rawName.trim().lowercase(Locale.ROOT)
+            val lower = rawName.trim().lowercase()
             if (lower.isEmpty() || NOISE_TAG_SUBSTRINGS.any { lower.contains(it) }) continue
 
             val exact = EXACT_VNDB_TAG_MAP[lower]

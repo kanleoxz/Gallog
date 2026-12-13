@@ -16,6 +16,9 @@ Thumbs.db
 captures/
 compose-preview/
 
-# Keystores
+# Keystores & local signing properties (never commit)
 *.jks
 *.keystore
+**/keystore/
+keystore.properties
+**/keystore.properties

@@ -1,8 +1,17 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+val localKeystoreProps = Properties().apply {
+    val propFile = rootProject.file("keystore/keystore.properties")
+    if (propFile.isFile) {
+        propFile.readText(Charsets.UTF_8).trimStart('\uFEFF').reader().use { load(it) }
+    }
 }
 
 android {
@@ -13,8 +22,8 @@ android {
         applicationId = "com.gallog.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.4.3"
+        versionCode = 12
+        versionName = "1.4.4"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -23,10 +32,20 @@ android {
 
     signingConfigs {
         val ksPath = System.getenv("GALLOG_KEYSTORE_PATH")
+            ?.takeIf { it.isNotBlank() }
+            ?: localKeystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+                ?.let { rootProject.file(it).absolutePath }
         val ksPass = System.getenv("GALLOG_KEYSTORE_PASSWORD")
+            ?.takeIf { it.isNotBlank() }
+            ?: localKeystoreProps.getProperty("storePassword")
         val keyAliasEnv = System.getenv("GALLOG_KEY_ALIAS")
+            ?.takeIf { it.isNotBlank() }
+            ?: localKeystoreProps.getProperty("keyAlias")
         val keyPassEnv = System.getenv("GALLOG_KEY_PASSWORD")
-        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !keyAliasEnv.isNullOrBlank() && !keyPassEnv.isNullOrBlank()) {
+            ?.takeIf { it.isNotBlank() }
+            ?: localKeystoreProps.getProperty("keyPassword")
+
+        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !keyAliasEnv.isNullOrBlank() && !keyPassEnv.isNullOrBlank() && file(ksPath).isFile) {
             create("releaseCustom") {
                 storeFile = file(ksPath)
                 storePassword = ksPass
@@ -70,7 +89,13 @@ android {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFile.set(rootProject.layout.projectDirectory.file("../GalLog-Shared/compose_stability.conf"))
+}
+
 dependencies {
+    implementation(project(":shared"))
+
     val composeBom = platform("androidx.compose:compose-bom:2024.09.00")
     implementation(composeBom)
 
@@ -87,14 +112,14 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.jsoup:jsoup:1.18.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+tasks.matching { it.name == "testDebugUnitTest" || it.name == "testReleaseUnitTest" }.configureEach {
+    dependsOn(":shared:jvmTest")
 }

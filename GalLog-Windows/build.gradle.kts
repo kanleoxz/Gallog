@@ -3,13 +3,14 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     kotlin("jvm") version "2.0.21"
+    id("org.jetbrains.kotlin.multiplatform") version "2.0.21" apply false
     id("org.jetbrains.compose") version "1.7.3"
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.21"
     id("org.jetbrains.kotlin.plugin.serialization") version "2.0.21"
 }
 
 group = "com.gallog"
-version = "1.4.3"
+version = "1.4.4"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -22,15 +23,16 @@ kotlin {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFile.set(rootProject.layout.projectDirectory.file("../GalLog-Shared/compose_stability.conf"))
+}
+
 dependencies {
+    implementation(project(":shared"))
+
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
     implementation(compose.materialIconsExtended)
-
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.jsoup:jsoup:1.18.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.8.1")
 
     testImplementation("junit:junit:4.13.2")
@@ -40,6 +42,7 @@ dependencies {
 
 tasks.test {
     useJUnit()
+    dependsOn(":shared:jvmTest")
 }
 
 compose.desktop {
@@ -51,26 +54,28 @@ compose.desktop {
             "-Dsun.java2d.dpiaware=true"
         )
 
+        buildTypes.release.proguard {
+            version.set("7.6.0")
+            isEnabled.set(true)
+            optimize.set(false)
+            obfuscate.set(false)
+            configurationFiles.from(project.file("compose-desktop.pro"))
+        }
+
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "GalLog"
-            packageVersion = "1.4.3"
+            packageVersion = "1.4.4"
             description = "GalLog - Galgame Playtime & Route Manager"
             vendor = "GalLog"
             copyright = "Copyright (c) 2026 GalLog"
 
+            // Minimal jdeps-verified JRE modules (drops ~35MB jdk.localedata + unused JMX/XML/JNDI modules)
             modules(
                 "java.base",
                 "java.desktop",
-                "java.instrument",
                 "java.logging",
-                "java.management",
-                "java.naming",
-                "java.net.http",
-                "java.xml",
-                "jdk.crypto.cryptoki",
                 "jdk.crypto.ec",
-                "jdk.localedata",
                 "jdk.unsupported"
             )
 
@@ -86,63 +91,14 @@ compose.desktop {
     }
 }
 
-val stagePortableJars by tasks.registering(Sync::class) {
-    dependsOn(tasks.jar)
-    from(tasks.jar.flatMap { it.archiveFile })
-    from(configurations.runtimeClasspath)
-    into(layout.buildDirectory.dir("portable/input"))
-}
-
-val packagePortableApp by tasks.registering(Exec::class) {
-    group = "compose desktop"
-    description = "Creates a standalone self-contained Windows GalLog.exe app image without requiring WiX."
-    dependsOn(stagePortableJars, "createRuntimeImage")
-
-    val inputDir = layout.buildDirectory.dir("portable/input")
-    val destDir = layout.buildDirectory.dir("portable/app")
-    val runtimeImageDir = layout.buildDirectory.dir("compose/tmp/main/runtime")
-    val mainJarName = tasks.jar.flatMap { it.archiveFileName }
-    val iconFile = layout.projectDirectory.file("src/main/resources/icon.ico")
-    val jpackageBin = File(System.getProperty("java.home"), "bin/jpackage.exe")
-
-    inputs.dir(inputDir)
-    inputs.dir(runtimeImageDir)
-    inputs.file(iconFile)
-    outputs.dir(destDir.map { it.dir("GalLog") })
-
-    doFirst {
-        val outAppDir = destDir.get().dir("GalLog").asFile
-        if (outAppDir.exists()) {
-            outAppDir.deleteRecursively()
-        }
-        destDir.get().asFile.mkdirs()
-
-        commandLine(
-            jpackageBin.absolutePath,
-            "--type", "app-image",
-            "--name", "GalLog",
-            "--app-version", project.version.toString(),
-            "--vendor", "GalLog",
-            "--description", "GalLog - Galgame Playtime & Route Manager",
-            "--icon", iconFile.asFile.absolutePath,
-            "--input", inputDir.get().asFile.absolutePath,
-            "--main-jar", mainJarName.get(),
-            "--main-class", "com.gallog.desktop.MainKt",
-            "--runtime-image", runtimeImageDir.get().asFile.absolutePath,
-            "--dest", destDir.get().asFile.absolutePath,
-            "--java-options", "-Dfile.encoding=UTF-8",
-            "--java-options", "-Dsun.java2d.dpiaware=true"
-        )
-    }
-}
-
 val packagePortableZip by tasks.registering(Zip::class) {
     group = "compose desktop"
-    description = "Packages the standalone Windows GalLog app image into a portable ZIP archive."
-    dependsOn(packagePortableApp)
+    description = "Packages the ProGuard-shrunk standalone Windows GalLog app image into a portable ZIP archive."
+    dependsOn("createReleaseDistributable")
     archiveBaseName.set("GalLog")
     archiveVersion.set(project.version.toString())
     archiveClassifier.set("Windows-Portable")
     destinationDirectory.set(layout.buildDirectory.dir("portable"))
-    from(layout.buildDirectory.dir("portable/app"))
+    entryCompression = ZipEntryCompression.DEFLATED
+    from(layout.buildDirectory.dir("compose/binaries/main-release/app"))
 }

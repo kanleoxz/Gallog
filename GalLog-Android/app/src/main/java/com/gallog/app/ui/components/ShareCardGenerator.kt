@@ -1046,7 +1046,7 @@ object ShareCardGenerator {
                 regPaint.textSize = 22f
                 regPaint.color = textSecondary
                 regPaint.textAlign = Paint.Align.CENTER
-                canvas.drawText("GalLog v1.4.3 · 铭记每一段心动的物语 · $dateStr", width / 2f, footerY + 8f, regPaint)
+                canvas.drawText("GalLog v${com.gallog.app.data.GALLOG_VERSION} · 铭记每一段心动的物语 · $dateStr", width / 2f, footerY + 8f, regPaint)
 
                 val yearSuffix = if (report.year > 0) report.year.toString() else "AllTime"
                 withContext(Dispatchers.IO) {

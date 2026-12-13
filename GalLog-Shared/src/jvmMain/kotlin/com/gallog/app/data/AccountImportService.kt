@@ -1,6 +1,5 @@
 package com.gallog.app.data
 
-import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -33,37 +32,6 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
-enum class ExternalAccountPlatform(val label: String, val inputHint: String) {
-    BANGUMI("Bangumi 番组", "用户名、数字 UID 或个人主页链接（如 bgm.tv/user/xxx）"),
-    VNDB("VNDB 数据库", "用户名、u12345 用户 ID 或主页链接（如 vndb.org/u12345）")
-}
-
-@Immutable
-data class ImportedAccountItem(
-    val externalId: String,
-    val platform: ExternalAccountPlatform,
-    val entry: GameEntry,
-    val matchedExistingId: String? = null
-) {
-    val isDuplicate: Boolean
-        get() = matchedExistingId != null
-}
-
-@Immutable
-data class AccountImportFetchResult(
-    val platform: ExternalAccountPlatform,
-    val accountLabel: String,
-    val items: List<ImportedAccountItem>,
-    val totalRemoteCount: Int
-)
-
-data class AccountImportMergeResult(
-    val mergedGames: List<GameEntry>,
-    val addedCount: Int,
-    val updatedCount: Int,
-    val skippedCount: Int
-)
-
 /**
  * Official-API batch importer for Bangumi (API v0 user game collections) and VNDB (Kana API v2 ulist).
  * Supports public accounts out of the box and optional Access Token / API Token for private collections.
@@ -72,13 +40,14 @@ class AccountImportService(
     private val client: OkHttpClient = ScraperService.defaultClient(),
     private val bangumiApiBase: String = "https://api.bgm.tv",
     private val vndbApiBase: String = "https://api.vndb.org",
-    private val userAgent: String = "GalLog/1.4.3 (https://github.com/kanleoxz/Gallog)"
+    private val userAgent: String = "GalLog/1.4.4 (https://github.com/kanleoxz/Gallog)"
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val genericNoiseTags = setOf("PC", "GALGAME", "Galgame", "汉化", "游戏", "生肉", "官中")
 
     companion object {
+        internal const val MAX_SAFETY_PAGES = 500
         private val bangumiUrlRegex = Regex("(?:bgm\\.tv|bangumi\\.tv|chii\\.in)/user/([^/?#]+)", RegexOption.IGNORE_CASE)
         private val vndbUrlRegex = Regex("vndb\\.org/(u\\d+)", RegexOption.IGNORE_CASE)
         private val vndbUidRegex = Regex("^u\\d+$", RegexOption.IGNORE_CASE)
@@ -278,9 +247,11 @@ class AccountImportService(
         val results = mutableListOf<ImportedAccountItem>()
         val seenIds = mutableSetOf<String>()
 
+        var pagesFetched = 0
         var keepFetching = true
-        while (keepFetching && offset < total && results.size < 500) {
-            onProgress("正在读取 Bangumi 游戏收藏（已获取 ${results.size} 条）...")
+        while (keepFetching && offset < total && pagesFetched < MAX_SAFETY_PAGES) {
+            val totalSuffix = if (total != Int.MAX_VALUE && total > 0) " / $total" else ""
+            onProgress("正在读取 Bangumi 游戏收藏（已获取 ${results.size}$totalSuffix 条）...")
             val url = "$base/v0/users/$encodedUser/collections?subject_type=4&limit=$limit&offset=$offset"
             val reqBuilder = Request.Builder()
                 .url(url)
@@ -290,6 +261,7 @@ class AccountImportService(
                 reqBuilder.header("Authorization", "Bearer $token")
             }
 
+            pagesFetched++
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 when (resp.code) {
                     200 -> {
@@ -301,12 +273,14 @@ class AccountImportService(
                             total = offset
                             keepFetching = false
                         } else {
+                            var addedInPage = 0
                             for (el in data) {
                                 val col = el.asObjectOrNull() ?: continue
                                 val subjectId = col["subject_id"].asIntOrNull()?.toString()
                                     ?: col["subject"].asObjectOrNull()?.get("id").asIntOrNull()?.toString()
                                     ?: continue
                                 if (!seenIds.add(subjectId)) continue
+                                addedInPage++
 
                                 val subject = col["subject"].asObjectOrNull()
                                 val rawName = subject?.get("name").asStringOrEmpty()
@@ -372,7 +346,7 @@ class AccountImportService(
                                 )
                             }
                             offset += data.size
-                            if (data.size < limit) keepFetching = false
+                            if (data.size < limit || addedInPage == 0) keepFetching = false
                         }
                     }
                     404 -> throw IllegalStateException("未找到 Bangumi 用户「$username」，请确认用户名或 UID 是否正确")
@@ -383,11 +357,14 @@ class AccountImportService(
             }
         }
 
+        val resolvedTotal = if (total == Int.MAX_VALUE) results.size else total
+        val truncated = keepFetching && offset < resolvedTotal && pagesFetched >= MAX_SAFETY_PAGES
         return AccountImportFetchResult(
             platform = ExternalAccountPlatform.BANGUMI,
             accountLabel = username,
             items = results,
-            totalRemoteCount = if (total == Int.MAX_VALUE) results.size else total
+            totalRemoteCount = maxOf(resolvedTotal, results.size),
+            isTruncated = truncated
         )
     }
 
@@ -461,8 +438,9 @@ class AccountImportService(
         val results = mutableListOf<ImportedAccountItem>()
         val seenIds = mutableSetOf<String>()
         var page = 1
+        var truncated = false
 
-        while (page <= 10 && results.size < 1000) {
+        while (page <= MAX_SAFETY_PAGES) {
             onProgress("正在拉取 VNDB 游戏列表（第 $page 页，已获取 ${results.size} 条）...")
             val payload = buildJsonObject {
                 put("user", resolvedUid)
@@ -491,6 +469,7 @@ class AccountImportService(
             }
 
             var hasMore = false
+            var addedInPage = 0
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 when (resp.code) {
                     200 -> {
@@ -502,6 +481,7 @@ class AccountImportService(
                             val row = el.asObjectOrNull() ?: continue
                             val vnId = row["id"].asStringOrEmpty()
                             if (vnId.isBlank() || !seenIds.add(vnId)) continue
+                            addedInPage++
 
                             val vn = row["vn"].asObjectOrNull() ?: continue
                             val (title, originalTitle) = extractVndbTitles(vn)
@@ -572,7 +552,11 @@ class AccountImportService(
                     else -> throw IllegalStateException("VNDB 接口返回 HTTP ${resp.code}")
                 }
             }
-            if (!hasMore) break
+            if (!hasMore || addedInPage == 0) break
+            if (page == MAX_SAFETY_PAGES) {
+                truncated = true
+                break
+            }
             page++
         }
 
@@ -580,7 +564,8 @@ class AccountImportService(
             platform = ExternalAccountPlatform.VNDB,
             accountLabel = if (userInput.equals(resolvedUid, true)) resolvedUid else "$userInput ($resolvedUid)",
             items = results,
-            totalRemoteCount = results.size
+            totalRemoteCount = results.size,
+            isTruncated = truncated
         )
     }
 

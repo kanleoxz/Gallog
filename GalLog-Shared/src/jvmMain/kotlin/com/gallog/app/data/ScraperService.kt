@@ -54,15 +54,28 @@ class ScraperService(
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
+
+        internal fun isAndroidRuntime(): Boolean {
+            val vm = System.getProperty("java.vm.name").orEmpty().lowercase()
+            val vendor = System.getProperty("java.vendor").orEmpty().lowercase()
+            return "dalvik" in vm || "art" in vm || "android" in vendor
+        }
     }
 
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private val browserUserAgent =
+    private val browserUserAgent = if (isAndroidRuntime()) {
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    } else {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    }
 
-    private val apiUserAgent = "GalLogWindows/1.3 (https://github.com/kanleoxz/Gallog)"
+    private val apiUserAgent = if (isAndroidRuntime()) {
+        "GalLogAndroid/1.4.4 (https://github.com/kanleoxz/Gallog)"
+    } else {
+        "GalLogWindows/1.4.4 (https://github.com/kanleoxz/Gallog)"
+    }
 
     private val genericNoiseTags = setOf("PC", "GALGAME", "Galgame", "汉化", "游戏", "生肉", "官中")
 

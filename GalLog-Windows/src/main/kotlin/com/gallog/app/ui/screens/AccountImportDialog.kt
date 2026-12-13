@@ -279,7 +279,12 @@ fun AccountImportDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "账号「${fetchResult.accountLabel}」· 共 ${fetchResult.items.size} 部",
+                                            text = buildString {
+                                                append("账号「${fetchResult.accountLabel}」· 共 ${fetchResult.items.size} 部")
+                                                if (fetchResult.isTruncated) {
+                                                    append("（已达单次分页安全上限）")
+                                                }
+                                            },
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold
                                         )

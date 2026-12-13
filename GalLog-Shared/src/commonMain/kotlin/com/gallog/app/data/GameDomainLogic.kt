@@ -435,7 +435,7 @@ object GameDomainLogic {
         val hours = safe / 3600
         val minutes = (safe % 3600) / 60
         val seconds = safe % 60
-        return String.format(java.util.Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
+        return "${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}"
     }
 
     const val UNASSIGNED_BRAND_LABEL = "未分类会社"

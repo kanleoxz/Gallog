@@ -606,7 +606,7 @@ private fun DesktopSidebar(
                     }
                 }
                 Text(
-                    text = "Windows 桌面版 · v1.4.3",
+                    text = "Windows 桌面版 · v${com.gallog.app.data.GALLOG_VERSION}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 6.dp, top = 2.dp)

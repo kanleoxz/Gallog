@@ -929,7 +929,7 @@ object ShareCardGenerator {
                 }
                 g.font = font(21f, bold = false)
                 g.color = textSecondary
-                val footerText = "GalLog v1.4.3 · 铭记每一段心动的物语 · $dateStr"
+                val footerText = "GalLog v${com.gallog.app.data.GALLOG_VERSION} · 铭记每一段心动的物语 · $dateStr"
                 g.drawString(footerText, (width - g.fontMetrics.stringWidth(footerText)) / 2f, footerY + 8f)
 
                 val yearSuffix = if (report.year > 0) report.year.toString() else "AllTime"

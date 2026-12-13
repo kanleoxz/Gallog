@@ -7,6 +7,10 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-latest
@@ -17,42 +21,51 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle with caching
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Run unit tests
-        run: .\gradlew.bat test --console=plain
+      - name: Run KMP shared & Windows unit tests
+        run: .\gradlew.bat :shared:jvmTest test --console=plain
 
-      - name: Build Windows Portable ZIP (GalLog.exe)
-        run: .\gradlew.bat packagePortableZip --console=plain
+      - name: Build Shrunk Windows Portable ZIP (ProGuard + Minimal JRE)
+        run: |
+          .\gradlew.bat packagePortableZip --console=plain
+          Get-ChildItem build\portable\*.zip | ForEach-Object {
+            Write-Host ("Portable ZIP: {0} ({1:N2} MB)" -f $_.Name, ($_.Length / 1MB))
+          }
 
       - name: Upload Windows Portable ZIP
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GalLog-Windows-Portable
           path: GalLog-Windows/build/portable/GalLog-*-Windows-Portable.zip
 
-      - name: Build Windows MSI Installer
+      - name: Build Shrunk Windows Release MSI Installer
         run: |
-          .\gradlew.bat packageMsi --console=plain
+          .\gradlew.bat packageReleaseMsi --console=plain
           if ($LASTEXITCODE -ne 0) {
-            Get-ChildItem build\compose\logs\packageMsi\*.txt -ErrorAction SilentlyContinue | ForEach-Object {
-              Write-Host "=== $($_.Name) ==="
+            Get-ChildItem build\compose\logs -Recurse -Filter "*.txt" -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "=== $($_.FullName) ==="
               Get-Content $_.FullName
             }
             exit $LASTEXITCODE
           }
+          Get-ChildItem build\compose\binaries\main-release\msi\*.msi | ForEach-Object {
+            Write-Host ("Release MSI: {0} ({1:N2} MB)" -f $_.Name, ($_.Length / 1MB))
+          }
 
       - name: Upload Windows MSI Installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GalLog-Windows-MSI
-          path: GalLog-Windows/build/compose/binaries/main/msi/*.msi
+          path: GalLog-Windows/build/compose/binaries/main-release/msi/*.msi

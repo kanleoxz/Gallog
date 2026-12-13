@@ -5,11 +5,17 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.gallog.app.data.installAndroidLocalizationTransliterator
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 class GalLogApplication : Application(), ImageLoaderFactory {
+
+    override fun onCreate() {
+        super.onCreate()
+        installAndroidLocalizationTransliterator()
+    }
 
     override fun newImageLoader(): ImageLoader {
         val headerInterceptor = Interceptor { chain ->

@@ -1,8 +1,8 @@
 package com.gallog.app.data
 
-import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
-import java.util.UUID
+
+const val GALLOG_VERSION = "1.4.4"
 
 @Serializable
 enum class GameStatus(val label: String, val colorHex: Long) {
@@ -35,7 +35,6 @@ enum class DataSourceMode(val label: String) {
     VNDB("VNDB 数据库")
 }
 
-@Immutable
 @Serializable
 data class DimensionRatings(
     val story: Float = 8.0f,
@@ -44,10 +43,9 @@ data class DimensionRatings(
     val character: Float = 8.0f
 )
 
-@Immutable
 @Serializable
 data class PlaySession(
-    val id: String = UUID.randomUUID().toString(),
+    val id: String = generatePlatformUuid(),
     val date: String,
     val startedAt: Long,
     val endedAt: Long,
@@ -55,10 +53,9 @@ data class PlaySession(
     val device: String = "Windows"
 )
 
-@Immutable
 @Serializable
 data class CharacterRoute(
-    val id: String = UUID.randomUUID().toString(),
+    val id: String = generatePlatformUuid(),
     val name: String,
     val originalName: String = "",
     val avatarUrl: String = "",
@@ -90,10 +87,9 @@ data class CharacterRoute(
     }
 }
 
-@Immutable
 @Serializable
 data class GameEntry(
-    val id: String = UUID.randomUUID().toString(),
+    val id: String = generatePlatformUuid(),
     val title: String,
     val originalTitle: String = "",
     val coverUrl: String = "",
@@ -115,7 +111,7 @@ data class GameEntry(
     val sourceName: String = "手动录入",
     val sourceUrl: String = "",
     val characters: List<CharacterRoute> = emptyList(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = currentPlatformTimeMillis(),
     // Windows Auto Playtime Tracker fields (preserved cleanly across cross-platform WebDAV sync)
     val executablePath: String = "",
     val processName: String = "",
@@ -142,7 +138,6 @@ data class GameEntry(
         get() = executablePath.isNotBlank() || processName.isNotBlank()
 }
 
-@Immutable
 @Serializable
 data class AppSettings(
     val twoDFanDomain: String = "https://2dfan.com",
@@ -168,13 +163,12 @@ data class AppSettings(
             webDavPassword.isNotEmpty()
 }
 
-@Immutable
 @Serializable
 data class BrandProfile(
     val brand: String,
     val summary: String,
     val source: String = "",
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = currentPlatformTimeMillis()
 )
 
 @Serializable
@@ -187,7 +181,6 @@ data class BackupPayload(
     val deletedGameIds: Map<String, Long> = emptyMap()
 )
 
-@Immutable
 data class SearchCandidate(
     val externalId: String,
     val title: String,
@@ -197,4 +190,34 @@ data class SearchCandidate(
     val source: String,
     val detailUrl: String = "",
     val isAdult: Boolean? = null
+)
+
+enum class ExternalAccountPlatform(val label: String, val inputHint: String) {
+    BANGUMI("Bangumi 番组", "用户名、数字 UID 或个人主页链接（如 bgm.tv/user/xxx）"),
+    VNDB("VNDB 数据库", "用户名、u12345 用户 ID 或主页链接（如 vndb.org/u12345）")
+}
+
+data class ImportedAccountItem(
+    val externalId: String,
+    val platform: ExternalAccountPlatform,
+    val entry: GameEntry,
+    val matchedExistingId: String? = null
+) {
+    val isDuplicate: Boolean
+        get() = matchedExistingId != null
+}
+
+data class AccountImportFetchResult(
+    val platform: ExternalAccountPlatform,
+    val accountLabel: String,
+    val items: List<ImportedAccountItem>,
+    val totalRemoteCount: Int,
+    val isTruncated: Boolean = false
+)
+
+data class AccountImportMergeResult(
+    val mergedGames: List<GameEntry>,
+    val addedCount: Int,
+    val updatedCount: Int,
+    val skippedCount: Int
 )

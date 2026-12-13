@@ -21,4 +21,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "GalLog"
-include(":app")
+include(":app", ":shared")
+project(":shared").projectDir = file("../GalLog-Shared")

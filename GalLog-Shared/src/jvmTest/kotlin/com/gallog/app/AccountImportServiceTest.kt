@@ -412,4 +412,54 @@ class AccountImportServiceTest {
         assertEquals("丛雨", enrichedLocal.characters.first().name)
         assertTrue(enrichedLocal.characters.first().isFavorite)
     }
+
+    @Test
+    fun fetchBangumiAndVndb_multiPagePaginationExceedsLegacyCapsWithoutTruncation() = runTest {
+        val totalBangumi = 560 // Exceeds legacy 500-item hard cap (12 pages of 50)
+        val totalVndbPages = 12 // Exceeds legacy 10-page hard cap
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/v0/users/heavyplayer/collections") -> {
+                        val offset = Regex("offset=(\\d+)").find(path)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                        val limit = 50
+                        val end = minOf(offset + limit, totalBangumi)
+                        val rows = (offset until end).joinToString(",") { idx ->
+                            val sid = 10_000 + idx
+                            """{"subject_id":$sid,"type":2,"rate":8,"subject":{"id":$sid,"name":"VN_$sid","name_cn":"作品_$sid"}}"""
+                        }
+                        MockResponse().setResponseCode(200)
+                            .setBody("""{"total":$totalBangumi,"limit":$limit,"offset":$offset,"data":[$rows]}""")
+                    }
+                    path == "/kana/ulist" -> {
+                        val bodyStr = request.body.readUtf8()
+                        val page = Regex("\"page\"\\s*:\\s*(\\d+)").find(bodyStr)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                        val hasMore = page < totalVndbPages
+                        val vid = "v${20_000 + page}"
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"more":$hasMore,"results":[{"id":"$vid","vote":85,"labels":[{"id":2}],"vn":{"title":"VNDB_$page"}}]}"""
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val bgmResult = service.fetchAccountLibrary(
+            platform = ExternalAccountPlatform.BANGUMI,
+            accountInput = "heavyplayer"
+        ).getOrThrow()
+        assertEquals(totalBangumi, bgmResult.items.size)
+        assertEquals(totalBangumi, bgmResult.totalRemoteCount)
+        assertFalse(bgmResult.isTruncated)
+
+        val vndbResult = service.fetchAccountLibrary(
+            platform = ExternalAccountPlatform.VNDB,
+            accountInput = "u88888"
+        ).getOrThrow()
+        assertEquals(totalVndbPages, vndbResult.items.size)
+        assertFalse(vndbResult.isTruncated)
+    }
 }
