@@ -2,7 +2,7 @@ package com.gallog.app.data
 
 import kotlinx.serialization.Serializable
 
-const val GALLOG_VERSION = "1.4.4"
+const val GALLOG_VERSION = "1.4.5"
 
 @Serializable
 enum class GameStatus(val label: String, val colorHex: Long) {

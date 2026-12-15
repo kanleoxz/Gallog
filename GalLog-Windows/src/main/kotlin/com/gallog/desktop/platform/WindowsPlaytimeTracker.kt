@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.awt.Desktop
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -164,19 +165,21 @@ class WindowsPlaytimeTracker(
 
         fun scanRunningProcesses(): List<RunningProcessInfo> {
             return runCatching {
-                ProcessHandle.allProcesses()
-                    .filter { it.isAlive }
-                    .map { ph ->
-                        val cmd = ph.info().command().orElse("")
-                        val name = cmd.substringAfterLast('\\').substringAfterLast('/')
-                        RunningProcessInfo(
-                            pid = ph.pid(),
-                            executablePath = cmd,
-                            processName = name
-                        )
-                    }
-                    .filter { it.processName.isNotBlank() }
-                    .toList()
+                ProcessHandle.allProcesses().use { stream ->
+                    stream
+                        .filter { it.isAlive }
+                        .map { ph ->
+                            val cmd = ph.info().command().orElse("")
+                            val name = cmd.substringAfterLast('\\').substringAfterLast('/')
+                            RunningProcessInfo(
+                                pid = ph.pid(),
+                                executablePath = cmd,
+                                processName = name
+                            )
+                        }
+                        .filter { it.processName.isNotBlank() }
+                        .toList()
+                }
             }.getOrDefault(emptyList())
         }
 
@@ -312,18 +315,34 @@ class WindowsPlaytimeTracker(
                 val exeFile = File(rawPath)
                 require(exeFile.exists()) { "找不到绑定文件：${exeFile.name}，请检查路径是否移动" }
                 val ext = exeFile.extension.lowercase(Locale.ROOT)
-                if (ext == "lnk" || ext == "url") {
-                    ProcessBuilder("cmd", "/c", "start", "", exeFile.absolutePath)
-                        .directory(exeFile.parentFile)
-                        .start()
-                } else {
-                    val cmd = mutableListOf(exeFile.absolutePath)
-                    if (game.launchArgs.isNotBlank()) {
-                        cmd.addAll(ProcessMatcher.tokenizeArgs(game.launchArgs))
+                when (ext) {
+                    "lnk", "url" -> {
+                        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+                            Desktop.getDesktop().open(exeFile)
+                        } else {
+                            ProcessBuilder("cmd", "/c", "start", "", exeFile.absolutePath)
+                                .directory(exeFile.parentFile)
+                                .start()
+                        }
                     }
-                    ProcessBuilder(cmd)
-                        .directory(exeFile.parentFile)
-                        .start()
+                    "bat", "cmd" -> {
+                        val cmd = mutableListOf("cmd", "/c", exeFile.absolutePath)
+                        if (game.launchArgs.isNotBlank()) {
+                            cmd.addAll(ProcessMatcher.tokenizeArgs(game.launchArgs))
+                        }
+                        ProcessBuilder(cmd)
+                            .directory(exeFile.parentFile)
+                            .start()
+                    }
+                    else -> {
+                        val cmd = mutableListOf(exeFile.absolutePath)
+                        if (game.launchArgs.isNotBlank()) {
+                            cmd.addAll(ProcessMatcher.tokenizeArgs(game.launchArgs))
+                        }
+                        ProcessBuilder(cmd)
+                            .directory(exeFile.parentFile)
+                            .start()
+                    }
                 }
             }
 

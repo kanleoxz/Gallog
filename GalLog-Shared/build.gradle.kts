@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.gallog"
-version = "1.4.4"
+version = "1.4.5"
 
 // Isolate KMP build outputs inside each host rootProject's build directory
 // so Android and Windows Gradle builds never contend on the same output folder.

@@ -19,6 +19,7 @@ import com.gallog.app.data.LocalRepository
 import com.gallog.app.data.RouteStatus
 import com.gallog.app.data.ScraperService
 import com.gallog.app.data.SearchCandidate
+import com.gallog.app.data.WebDavSyncMerger
 import com.gallog.app.data.WebDavSyncMode
 import com.gallog.app.data.WebDavSyncService
 import kotlinx.coroutines.CancellationException
@@ -45,6 +46,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
 
     private val persistChannel = Channel<BackupPayload>(Channel.CONFLATED)
     private var searchJob: Job? = null
+    private var fetchDetailJob: Job? = null
     private var autoSyncJob: Job? = null
     private var accountImportJob: Job? = null
 
@@ -242,10 +244,11 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             val result = scraper.searchGames(keyword, mode, _uiState.value.settings)
+            val uniqueCandidates = result.candidates.distinctBy { "${it.source}_${it.externalId}" }
             _uiState.update {
                 it.copy(
                     isSearchingOnline = false,
-                    onlineCandidates = result.candidates,
+                    onlineCandidates = uniqueCandidates,
                     onlineStatusMessage = result.statusNote
                 )
             }
@@ -254,6 +257,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearOnlineSearch() {
         searchJob?.cancel()
+        fetchDetailJob?.cancel()
         _uiState.update {
             it.copy(
                 onlineCandidates = emptyList(),
@@ -265,7 +269,9 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun importCandidate(candidate: SearchCandidate, onAdded: (String) -> Unit) {
-        viewModelScope.launch {
+        if (_uiState.value.isFetchingDetail) return
+        fetchDetailJob?.cancel()
+        fetchDetailJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(isFetchingDetail = true, onlineStatusMessage = "正在拉取封面、简介与角色信息...")
             }
@@ -287,7 +293,7 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 throw ce
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(onlineStatusMessage = "抓取详情失败：${e.message?.take(40) ?: "请重试"}")
+                    it.copy(onlineStatusMessage = "抓取详情失败：${e.message?.take(120) ?: "请重试"}")
                 }
             } finally {
                 _uiState.update { it.copy(isFetchingDetail = false) }
@@ -329,6 +335,8 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 games = newGames,
                 deletedGameIds = cleanedDeleted,
                 selectedBrandFilter = sanitizeBrandFilter(newGames, state.selectedBrandFilter),
+                selectedWriterFilter = sanitizeWriterFilter(newGames, state.selectedWriterFilter),
+                selectedArtistFilter = sanitizeArtistFilter(newGames, state.selectedArtistFilter),
                 selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter)
             )
         }
@@ -385,6 +393,8 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 games = newGames,
                 deletedGameIds = newDeleted,
                 selectedBrandFilter = sanitizeBrandFilter(newGames, state.selectedBrandFilter),
+                selectedWriterFilter = sanitizeWriterFilter(newGames, state.selectedWriterFilter),
+                selectedArtistFilter = sanitizeArtistFilter(newGames, state.selectedArtistFilter),
                 selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter),
                 toastMessage = "已删除 ${removedIds.size} 部作品"
             )
@@ -417,6 +427,8 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 games = newGames,
                 deletedGameIds = newDeleted,
                 selectedBrandFilter = sanitizeBrandFilter(newGames, state.selectedBrandFilter),
+                selectedWriterFilter = sanitizeWriterFilter(newGames, state.selectedWriterFilter),
+                selectedArtistFilter = sanitizeArtistFilter(newGames, state.selectedArtistFilter),
                 selectedTagFilter = sanitizeTagFilter(newGames, state.selectedTagFilter),
                 toastMessage = "已删除该游戏记录"
             )
@@ -576,7 +588,13 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                         append("（共 ${stamped.characters.size} 位角色，$portraitCount 张立绘）")
                     }
                     _uiState.update { state ->
-                        val newGames = state.games.map { if (it.id == gameId) stamped else it }
+                        val latest = state.games.find { it.id == gameId } ?: return@update state
+                        val safeMerged = GameDomainLogic.mergeEnrichmentPreservingUserEdits(
+                            latest = latest,
+                            enriched = stamped,
+                            nowMs = System.currentTimeMillis()
+                        )
+                        val newGames = state.games.map { if (it.id == gameId) safeMerged else it }
                         persist(newGames, state.settings)
                         state.copy(
                             games = newGames,
@@ -814,23 +832,45 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
             )
             val result = webDav.sync(effectiveSettings, localPayload, mode)
             result.onSuccess { syncRes ->
-                val merged = syncRes.mergedPayload
+                val mergedFromSync = syncRes.mergedPayload
                 _uiState.update { state ->
+                    val finalPayload = if (mode == WebDavSyncMode.PUSH_OVERWRITE) {
+                        mergedFromSync
+                    } else {
+                        val latestLocal = BackupPayload(
+                            version = 1,
+                            exportedAt = repository.timestampString(),
+                            settings = state.settings,
+                            games = state.games,
+                            brandProfiles = state.brandProfiles,
+                            deletedGameIds = state.deletedGameIds
+                        )
+                        val reMerged = WebDavSyncMerger.merge(latestLocal, mergedFromSync, syncRes.syncedAt).mergedPayload
+                        reMerged.copy(
+                            settings = state.settings.copy(
+                                playerNickname = reMerged.settings.playerNickname,
+                                lastSyncAt = mergedFromSync.settings.lastSyncAt,
+                                lastSyncSummary = mergedFromSync.settings.lastSyncSummary
+                            )
+                        )
+                    }
                     persist(
-                        games = merged.games,
-                        settings = merged.settings,
-                        brandProfiles = merged.brandProfiles,
-                        deletedGameIds = merged.deletedGameIds,
+                        games = finalPayload.games,
+                        settings = finalPayload.settings,
+                        brandProfiles = finalPayload.brandProfiles,
+                        deletedGameIds = finalPayload.deletedGameIds,
                         triggerAutoSync = false
                     )
                     state.copy(
                         isSyncingWebDav = false,
-                        games = merged.games,
-                        settings = merged.settings,
-                        brandProfiles = merged.brandProfiles,
-                        deletedGameIds = merged.deletedGameIds,
-                        selectedBrandFilter = sanitizeBrandFilter(merged.games, state.selectedBrandFilter),
-                        selectedTagFilter = sanitizeTagFilter(merged.games, state.selectedTagFilter),
+                        games = finalPayload.games,
+                        settings = finalPayload.settings,
+                        brandProfiles = finalPayload.brandProfiles,
+                        deletedGameIds = finalPayload.deletedGameIds,
+                        selectedBrandFilter = sanitizeBrandFilter(finalPayload.games, state.selectedBrandFilter),
+                        selectedWriterFilter = sanitizeWriterFilter(finalPayload.games, state.selectedWriterFilter),
+                        selectedArtistFilter = sanitizeArtistFilter(finalPayload.games, state.selectedArtistFilter),
+                        selectedTagFilter = sanitizeTagFilter(finalPayload.games, state.selectedTagFilter),
                         webDavStatusNote = syncRes.summary,
                         toastMessage = if (silent && syncRes.addedFromRemote == 0 && syncRes.updatedFromRemote == 0 && syncRes.deletedByRemote == 0) {
                             state.toastMessage
@@ -897,6 +937,8 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                     brandProfiles = finalProfiles,
                     deletedGameIds = finalDeleted,
                     selectedBrandFilter = sanitizeBrandFilter(finalGames, state.selectedBrandFilter),
+                    selectedWriterFilter = sanitizeWriterFilter(finalGames, state.selectedWriterFilter),
+                    selectedArtistFilter = sanitizeArtistFilter(finalGames, state.selectedArtistFilter),
                     selectedTagFilter = sanitizeTagFilter(finalGames, state.selectedTagFilter),
                     toastMessage = if (merge)
                         "合并恢复成功，当前共 ${finalGames.size} 部作品"
@@ -910,14 +952,16 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun restoreSampleGames() {
-        val samples = repository.createSampleGamesList()
+        val samples = repository.createSampleGamesList(updatedAtMs = System.currentTimeMillis())
         _uiState.update { state ->
             val existingTitles = state.games.map { it.title }.toSet()
             val toAdd = samples.filterNot { it.title in existingTitles }
             val finalGames = if (toAdd.isEmpty()) state.games else state.games + toAdd
-            persist(finalGames, state.settings)
+            val cleanedDeleted = state.deletedGameIds - toAdd.map { it.id }.toSet()
+            persist(finalGames, state.settings, deletedGameIds = cleanedDeleted)
             state.copy(
                 games = finalGames,
+                deletedGameIds = cleanedDeleted,
                 toastMessage = if (toAdd.isEmpty()) "示例作品已在库中" else "已补充 ${toAdd.size} 部示例作品"
             )
         }
@@ -932,6 +976,8 @@ class GalLogViewModel(application: Application) : AndroidViewModel(application) 
                 games = emptyList(),
                 deletedGameIds = newDeleted,
                 selectedBrandFilter = null,
+                selectedWriterFilter = null,
+                selectedArtistFilter = null,
                 selectedTagFilter = null,
                 toastMessage = "已清空游戏库"
             )

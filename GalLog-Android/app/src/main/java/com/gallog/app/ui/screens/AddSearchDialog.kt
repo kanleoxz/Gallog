@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -107,7 +108,10 @@ fun AddGameDialog(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    TextButton(onClick = onOpenAccountImport) {
+                    TextButton(
+                        enabled = !uiState.isFetchingDetail,
+                        onClick = onOpenAccountImport
+                    ) {
                         Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("账号批量导入", fontSize = 12.sp)
@@ -226,10 +230,12 @@ fun AddGameDialog(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                             }
+                            val isError = !uiState.isSearchingOnline && !uiState.isFetchingDetail &&
+                                (uiState.onlineStatusMessage.contains("失败") || uiState.onlineStatusMessage.contains("错误"))
                             Text(
                                 text = uiState.onlineStatusMessage,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -243,7 +249,10 @@ fun AddGameDialog(
                             .heightIn(min = 120.dp, max = 320.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(uiState.onlineCandidates, key = { "${it.source}_${it.externalId}" }) { item ->
+                        itemsIndexed(
+                            items = uiState.onlineCandidates,
+                            key = { idx, it -> "${idx}_${it.source}_${it.externalId}" }
+                        ) { _, item ->
                             CandidateRow(
                                 candidate = item,
                                 enabled = !uiState.isFetchingDetail,

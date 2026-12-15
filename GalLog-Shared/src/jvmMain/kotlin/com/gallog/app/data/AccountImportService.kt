@@ -40,7 +40,7 @@ class AccountImportService(
     private val client: OkHttpClient = ScraperService.defaultClient(),
     private val bangumiApiBase: String = "https://api.bgm.tv",
     private val vndbApiBase: String = "https://api.vndb.org",
-    private val userAgent: String = "GalLog/1.4.4 (https://github.com/kanleoxz/Gallog)"
+    private val userAgent: String = "GalLog/$GALLOG_VERSION (https://github.com/kanleoxz/Gallog)"
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -51,6 +51,9 @@ class AccountImportService(
         private val bangumiUrlRegex = Regex("(?:bgm\\.tv|bangumi\\.tv|chii\\.in)/user/([^/?#]+)", RegexOption.IGNORE_CASE)
         private val vndbUrlRegex = Regex("vndb\\.org/(u\\d+)", RegexOption.IGNORE_CASE)
         private val vndbUidRegex = Regex("^u\\d+$", RegexOption.IGNORE_CASE)
+        private val vndbSpoilerRegex = Regex("\\[spoiler\\][\\s\\S]*?\\[/spoiler\\]", RegexOption.IGNORE_CASE)
+        private val vndbBbCodeTagRegex = Regex("\\[/?[^\\]]+\\]")
+        private val horizontalSpacesRegex = Regex("[ \\t]+")
 
         fun extractAccountIdentifier(raw: String, platform: ExternalAccountPlatform): String {
             val trimmed = raw.trim()
@@ -703,9 +706,9 @@ class AccountImportService(
     private fun stripBbCode(raw: String): String {
         if (raw.isBlank()) return ""
         return raw
-            .replace(Regex("\\[spoiler][\\s\\S]*?\\[/spoiler]", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\[/?[^\\]]+]"), "")
-            .replace(Regex("[ \\t]+"), " ")
+            .replace(vndbSpoilerRegex, "")
+            .replace(vndbBbCodeTagRegex, "")
+            .replace(horizontalSpacesRegex, " ")
             .trim()
     }
 

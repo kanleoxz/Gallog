@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -114,7 +115,10 @@ fun AddGameDialog(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    TextButton(onClick = onOpenAccountImport) {
+                    TextButton(
+                        enabled = !uiState.isFetchingDetail,
+                        onClick = onOpenAccountImport
+                    ) {
                         Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Bangumi / VNDB 账号批量导入", fontSize = 12.sp)
@@ -250,10 +254,12 @@ fun AddGameDialog(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                             }
+                            val isError = !uiState.isSearchingOnline && !uiState.isFetchingDetail &&
+                                (uiState.onlineStatusMessage.contains("失败") || uiState.onlineStatusMessage.contains("错误"))
                             Text(
                                 text = uiState.onlineStatusMessage,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -267,7 +273,10 @@ fun AddGameDialog(
                             .heightIn(min = 160.dp, max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(uiState.onlineCandidates, key = { "${it.source}_${it.externalId}" }) { item ->
+                        itemsIndexed(
+                            items = uiState.onlineCandidates,
+                            key = { idx, it -> "${idx}_${it.source}_${it.externalId}" }
+                        ) { _, item ->
                             CandidateRow(
                                 candidate = item,
                                 enabled = !uiState.isFetchingDetail,

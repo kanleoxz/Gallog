@@ -60,6 +60,17 @@ class ScraperService(
             val vendor = System.getProperty("java.vendor").orEmpty().lowercase()
             return "dalvik" in vm || "art" in vm || "android" in vendor
         }
+
+        // Strict Android ICU-compatible precompiled regexes (all literal ], {, } escaped)
+        private val vndbSpoilerRegex = Regex("\\[spoiler\\][\\s\\S]*?\\[/spoiler\\]", RegexOption.IGNORE_CASE)
+        private val vndbBbCodeTagRegex = Regex("\\[/?[^\\]]+\\]")
+        private val horizontalSpacesRegex = Regex("[ \\t]+")
+        private val moegirlInlineTemplateRegex = Regex("\\{\\{(?:Cate|cate|黑幕|lj|lang\\|ja|del)\\|([^\\}|]+)(?:\\|[^\\}]*)?\\}\\}")
+        private val moegirlRubyTemplateRegex = Regex("\\{\\{ruby\\|([^\\}|]+)\\|[^\\}]*\\}\\}")
+        private val moegirlColoredLinkRegex = Regex("\\{\\{coloredlink\\|[^|]+\\|[^|]+\\|([^\\}]+)\\}\\}", RegexOption.IGNORE_CASE)
+        private val moegirlAnyTemplateRegex = Regex("\\{\\{[^\\}]*\\}\\}")
+        private val moegirlPipeWikiLinkRegex = Regex("\\[\\[[^\\]|]+\\|([^\\]]+)\\]\\]")
+        private val moegirlSimpleWikiLinkRegex = Regex("\\[\\[([^\\]]+)\\]\\]")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -72,9 +83,9 @@ class ScraperService(
     }
 
     private val apiUserAgent = if (isAndroidRuntime()) {
-        "GalLogAndroid/1.4.4 (https://github.com/kanleoxz/Gallog)"
+        "GalLogAndroid/$GALLOG_VERSION (https://github.com/kanleoxz/Gallog)"
     } else {
-        "GalLogWindows/1.4.4 (https://github.com/kanleoxz/Gallog)"
+        "GalLogWindows/$GALLOG_VERSION (https://github.com/kanleoxz/Gallog)"
     }
 
     private val genericNoiseTags = setOf("PC", "GALGAME", "Galgame", "汉化", "游戏", "生肉", "官中")
@@ -144,6 +155,8 @@ class ScraperService(
                 val base = fetchBangumiDetail(candidate)
                 if (base.coverUrl.isBlank() ||
                     base.screenshots.isEmpty() ||
+                    base.writers.isEmpty() ||
+                    base.artists.isEmpty() ||
                     base.characters.size < 6 ||
                     base.characters.any { it.avatarUrl.isBlank() }
                 ) {
@@ -183,6 +196,8 @@ class ScraperService(
         val afterVndb = tryEnrichFromVndb(entry)
         val vndbAddedCharacters = afterVndb.characters.size > entry.characters.size
         val stillMissingArtwork = afterVndb.coverUrl.isBlank() ||
+            afterVndb.writers.isEmpty() ||
+            afterVndb.artists.isEmpty() ||
             afterVndb.characters.isEmpty() ||
             afterVndb.characters.all { it.avatarUrl.isBlank() } ||
             (!vndbAddedCharacters && afterVndb.characters.size <= 4)
@@ -901,9 +916,9 @@ class ScraperService(
     private fun stripVndbBbCodeAndSpoilers(raw: String): String {
         if (raw.isBlank()) return ""
         return raw
-            .replace(Regex("\\[spoiler][\\s\\S]*?\\[/spoiler]", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\[/?[^\\]]+]"), "")
-            .replace(Regex("[ \\t]+"), " ")
+            .replace(vndbSpoilerRegex, "")
+            .replace(vndbBbCodeTagRegex, "")
+            .replace(horizontalSpacesRegex, " ")
             .trim()
     }
 
@@ -1293,27 +1308,33 @@ class ScraperService(
      */
     private suspend fun localizeEntryDescriptionsToChinese(entry: GameEntry): GameEntry = coroutineScope {
         val summaryDeferred = async(Dispatchers.IO) {
-            if (entry.summary.isBlank() || !isMostlyChinese(entry.summary)) {
-                val moegirlSummary = withTimeoutOrNull(4_500L) {
-                    fetchMoegirlGameSummary(entry.title, entry.brand)
-                }
-                if (!moegirlSummary.isNullOrBlank()) {
-                    moegirlSummary
-                } else {
-                    val baikeSummary = withTimeoutOrNull(4_000L) {
-                        fetchBaikeGameSummary(entry.title, entry.brand)
+            try {
+                if (entry.summary.isBlank() || !isMostlyChinese(entry.summary)) {
+                    val moegirlSummary = withTimeoutOrNull(4_500L) {
+                        fetchMoegirlGameSummary(entry.title, entry.brand)
                     }
-                    if (!baikeSummary.isNullOrBlank()) {
-                        baikeSummary
-                    } else if (entry.summary.isNotBlank()) {
-                        withTimeoutOrNull(4_000L) {
-                            translateEnglishToChinese(entry.summary.take(450))
-                        }?.takeIf { isMostlyChinese(it) } ?: entry.summary
+                    if (!moegirlSummary.isNullOrBlank()) {
+                        moegirlSummary
                     } else {
-                        entry.summary
+                        val baikeSummary = withTimeoutOrNull(4_000L) {
+                            fetchBaikeGameSummary(entry.title, entry.brand)
+                        }
+                        if (!baikeSummary.isNullOrBlank()) {
+                            baikeSummary
+                        } else if (entry.summary.isNotBlank()) {
+                            withTimeoutOrNull(4_000L) {
+                                translateEnglishToChinese(entry.summary.take(450))
+                            }?.takeIf { isMostlyChinese(it) } ?: entry.summary
+                        } else {
+                            entry.summary
+                        }
                     }
+                } else {
+                    entry.summary
                 }
-            } else {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
                 entry.summary
             }
         }
@@ -1330,53 +1351,59 @@ class ScraperService(
                     ch
                 } else {
                     semaphore.withPermit {
-                        var newDesc = ch.description
-                        var newCv = ch.cv
-                        val hasChineseCharName = ch.name.count { it.code in 0x4E00..0x9FFF } >= 2
+                        try {
+                            var newDesc = ch.description
+                            var newCv = ch.cv
+                            val hasChineseCharName = ch.name.count { it.code in 0x4E00..0x9FFF } >= 2
 
-                        // 1. Primary Chinese ACG source: Moegirlpedia (萌娘百科)
-                        if (hasChineseCharName) {
-                            val moegirlInfo = withTimeoutOrNull(4_000L) {
-                                fetchMoegirlCharacterInfo(ch.name, entry.title, entry.brand)
-                            }
-                            if (moegirlInfo != null) {
-                                if (needsBio && moegirlInfo.first.isNotBlank()) {
-                                    newDesc = moegirlInfo.first
+                            // 1. Primary Chinese ACG source: Moegirlpedia (萌娘百科)
+                            if (hasChineseCharName) {
+                                val moegirlInfo = withTimeoutOrNull(4_000L) {
+                                    fetchMoegirlCharacterInfo(ch.name, entry.title, entry.brand)
                                 }
-                                if (newCv.isBlank() && moegirlInfo.second.isNotBlank()) {
-                                    newCv = moegirlInfo.second
+                                if (moegirlInfo != null) {
+                                    if (needsBio && moegirlInfo.first.isNotBlank()) {
+                                        newDesc = moegirlInfo.first
+                                    }
+                                    if (newCv.isBlank() && moegirlInfo.second.isNotBlank()) {
+                                        newCv = moegirlInfo.second
+                                    }
                                 }
                             }
+
+                            // 2. Secondary Chinese source: Baidu Baike (only if Moegirlpedia missed bio or CV)
+                            val stillNeedsBio = newDesc.isBlank() || !isMostlyChinese(newDesc)
+                            val stillNeedsCv = newCv.isBlank() && ch.effectiveCategory != CharacterCategory.NON_ROUTE
+                            if (hasChineseCharName && (stillNeedsBio || stillNeedsCv)) {
+                                val baikeInfo = withTimeoutOrNull(3_500L) {
+                                    fetchBaikeCharacterInfo(ch.name, entry.title, entry.brand)
+                                }
+                                if (baikeInfo != null) {
+                                    if (stillNeedsBio && baikeInfo.first.isNotBlank()) {
+                                        newDesc = baikeInfo.first
+                                    }
+                                    if (newCv.isBlank() && baikeInfo.second.isNotBlank()) {
+                                        newCv = baikeInfo.second
+                                    }
+                                }
+                            }
+
+                            // 3. Fallback translation for remaining English bios
+                            if ((newDesc.isBlank() || !isMostlyChinese(newDesc)) && ch.description.isNotBlank()) {
+                                val translated = withTimeoutOrNull(3_500L) {
+                                    translateEnglishToChinese(ch.description.take(280))
+                                }
+                                if (!translated.isNullOrBlank() && isMostlyChinese(translated)) {
+                                    newDesc = translated
+                                }
+                            }
+
+                            ch.copy(description = newDesc.take(280), cv = newCv)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            ch
                         }
-
-                        // 2. Secondary Chinese source: Baidu Baike (only if Moegirlpedia missed bio or CV)
-                        val stillNeedsBio = newDesc.isBlank() || !isMostlyChinese(newDesc)
-                        val stillNeedsCv = newCv.isBlank() && ch.effectiveCategory != CharacterCategory.NON_ROUTE
-                        if (hasChineseCharName && (stillNeedsBio || stillNeedsCv)) {
-                            val baikeInfo = withTimeoutOrNull(3_500L) {
-                                fetchBaikeCharacterInfo(ch.name, entry.title, entry.brand)
-                            }
-                            if (baikeInfo != null) {
-                                if (stillNeedsBio && baikeInfo.first.isNotBlank()) {
-                                    newDesc = baikeInfo.first
-                                }
-                                if (newCv.isBlank() && baikeInfo.second.isNotBlank()) {
-                                    newCv = baikeInfo.second
-                                }
-                            }
-                        }
-
-                        // 3. Fallback translation for remaining English bios
-                        if ((newDesc.isBlank() || !isMostlyChinese(newDesc)) && ch.description.isNotBlank()) {
-                            val translated = withTimeoutOrNull(3_500L) {
-                                translateEnglishToChinese(ch.description.take(280))
-                            }
-                            if (!translated.isNullOrBlank() && isMostlyChinese(translated)) {
-                                newDesc = translated
-                            }
-                        }
-
-                        ch.copy(description = newDesc.take(280), cv = newCv)
                     }
                 }
             }
@@ -1473,15 +1500,15 @@ class ScraperService(
             .replace(Regex("<[^>]+>"), "")
         // Unwrap common Moegirlpedia templates like {{Cate|Name}}, {{黑幕|Text}}, {{lj|Text}}, {{ruby|Text|Kana}}
         repeat(3) {
-            raw = raw.replace(Regex("\\{\\{(?:Cate|cate|黑幕|lj|lang\\|ja|del)\\|([^}|]+)(?:\\|[^}]*)?}}"), "$1")
-            raw = raw.replace(Regex("\\{\\{ruby\\|([^}|]+)\\|[^}]*}}"), "$1")
-            raw = raw.replace(Regex("\\{\\{coloredlink\\|[^|]+\\|[^|]+\\|([^}]+)}}", RegexOption.IGNORE_CASE), "$1")
-            raw = raw.replace(Regex("\\{\\{[^}]*}}"), "")
+            raw = raw.replace(moegirlInlineTemplateRegex, "$1")
+            raw = raw.replace(moegirlRubyTemplateRegex, "$1")
+            raw = raw.replace(moegirlColoredLinkRegex, "$1")
+            raw = raw.replace(moegirlAnyTemplateRegex, "")
         }
         // Unwrap [[Target|Display]] and [[Name]]
         raw = raw
-            .replace(Regex("\\[\\[[^\\]|]+\\|([^\\]]+)]]"), "$1")
-            .replace(Regex("\\[\\[([^\\]]+)]]"), "$1")
+            .replace(moegirlPipeWikiLinkRegex, "$1")
+            .replace(moegirlSimpleWikiLinkRegex, "$1")
             .replace(Regex("\\s*/\\s*"), " / ")
             .replace(Regex("\\s+"), " ")
             .trim(' ', '/', '、', '|', '，', ',')

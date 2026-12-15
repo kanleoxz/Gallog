@@ -12,6 +12,8 @@ import org.jetbrains.skia.Image as SkiaImage
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.TimeUnit
@@ -81,11 +83,24 @@ object DesktopImageLoader {
         memoryCache[key]?.let { return it }
 
         val bytes = fetchImageBytes(key) ?: return null
-        return withContext(Dispatchers.Default) {
-            val bitmap = decodeToComposeImageBitmap(bytes) ?: return@withContext null
-            memoryCache[key] = bitmap
-            bitmap
+        val decoded = withContext(Dispatchers.Default) {
+            decodeToComposeImageBitmap(bytes)
         }
+        if (decoded != null) {
+            memoryCache[key] = decoded
+            return decoded
+        }
+        // Recover automatically if a cached file on disk was truncated/corrupted
+        if (key.startsWith("http://") || key.startsWith("https://")) {
+            evictDiskCache(key)
+            val freshBytes = fetchImageBytes(key) ?: return null
+            return withContext(Dispatchers.Default) {
+                val retryBmp = decodeToComposeImageBitmap(freshBytes) ?: return@withContext null
+                memoryCache[key] = retryBmp
+                retryBmp
+            }
+        }
+        return null
     }
 
     suspend fun loadBufferedImage(urlOrPath: String): BufferedImage? {
@@ -112,7 +127,14 @@ object DesktopImageLoader {
                     if (bodyBytes.isEmpty() || bodyBytes.size > MAX_IMAGE_BYTES) return@use null
                     runCatching {
                         cacheFile.parentFile?.mkdirs()
-                        cacheFile.writeBytes(bodyBytes)
+                        val tmp = File(cacheFile.parentFile, "${cacheFile.name}.${Thread.currentThread().id}.tmp")
+                        tmp.writeBytes(bodyBytes)
+                        try {
+                            Files.move(tmp.toPath(), cacheFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        } catch (_: Exception) {
+                            tmp.copyTo(cacheFile, overwrite = true)
+                            tmp.delete()
+                        }
                     }
                     bodyBytes
                 }
@@ -142,6 +164,13 @@ object DesktopImageLoader {
         }.getOrNull()
         if (skiaDecoded != null) return skiaDecoded
         return runCatching { ImageIO.read(ByteArrayInputStream(bytes)) }.getOrNull()
+    }
+
+    private fun evictDiskCache(url: String) {
+        runCatching {
+            val cacheFile = File(AppPaths.imageCacheDir, "${sha256(url)}.bin")
+            if (cacheFile.exists()) cacheFile.delete()
+        }
     }
 
     private fun sha256(text: String): String {

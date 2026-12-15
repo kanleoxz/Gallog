@@ -5,6 +5,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -173,12 +175,20 @@ class LocalRepository(private val storageDir: File) {
         val tempFile = File(storageDir, "gallog_database_v1.tmp")
         val content = json.encodeToString(payload.copy(exportedAt = todayString()))
         tempFile.writeText(content, Charsets.UTF_8)
-        if (dbFile.exists()) {
-            dbFile.delete()
-        }
-        if (!tempFile.renameTo(dbFile)) {
-            tempFile.copyTo(dbFile, overwrite = true)
-            tempFile.delete()
+        try {
+            Files.move(
+                tempFile.toPath(),
+                dbFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (_: Exception) {
+            try {
+                Files.move(tempFile.toPath(), dbFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: Exception) {
+                tempFile.copyTo(dbFile, overwrite = true)
+                tempFile.delete()
+            }
         }
     }
 
@@ -218,7 +228,7 @@ class LocalRepository(private val storageDir: File) {
                 String.format(Locale.US, "%.1f", g.dimensions.character),
                 String.format(Locale.US, "%.1f", g.playHours),
                 g.clearedRouteCount.toString(),
-                g.characters.size.toString(),
+                g.routeCharacters.size.toString(),
                 g.tags.joinToString("/"),
                 g.finishDate,
                 g.sourceName,
@@ -239,11 +249,20 @@ class LocalRepository(private val storageDir: File) {
         return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
     }
 
-    fun createSampleGamesList(): List<GameEntry> = createSampleGames()
+    fun createSampleGamesList(updatedAtMs: Long = SAMPLE_DEFAULT_UPDATED_AT): List<GameEntry> =
+        createSampleGames(updatedAtMs)
 
-    private fun createSampleGames(): List<GameEntry> {
-        return listOf(
-            GameEntry(
+    companion object {
+        /**
+         * Fixed historical timestamp for initial sample entries so fresh installs on a second device
+         * never override edits or resurrect deleted sample games during WebDAV two-way sync.
+         */
+        const val SAMPLE_DEFAULT_UPDATED_AT: Long = 1_700_000_000_000L
+    }
+
+    private fun createSampleGames(updatedAtMs: Long = SAMPLE_DEFAULT_UPDATED_AT): List<GameEntry> {
+        val rawSamples = listOf(
+            "sample-aokana" to GameEntry(
                 title = "苍之彼方的四重奏",
                 originalTitle = "蒼の彼方のフォーリズム / Aokana - Four Rhythms Across the Blue",
                 coverUrl = "https://t.vndb.org/cv/55/79855.jpg",
@@ -442,7 +461,7 @@ class LocalRepository(private val storageDir: File) {
                     )
                 )
             ),
-            GameEntry(
+            "sample-senren-banka" to GameEntry(
                 title = "千恋*万花",
                 originalTitle = "千恋＊万花 / Senren * Banka",
                 coverUrl = "https://t.vndb.org/cv/46/80746.jpg",
@@ -581,7 +600,7 @@ class LocalRepository(private val storageDir: File) {
                     )
                 )
             ),
-            GameEntry(
+            "sample-summer-pockets" to GameEntry(
                 title = "Summer Pockets REFLECTION BLUE",
                 originalTitle = "Summer Pockets REFLECTION BLUE",
                 coverUrl = "https://t.vndb.org/cv/08/75908.jpg",
@@ -755,5 +774,14 @@ class LocalRepository(private val storageDir: File) {
                 )
             )
         )
+        return rawSamples.map { (fixedId, game) ->
+            game.copy(
+                id = fixedId,
+                updatedAt = updatedAtMs,
+                characters = game.characters.mapIndexed { idx, ch ->
+                    ch.copy(id = "$fixedId-c${idx + 1}")
+                }
+            )
+        }
     }
 }

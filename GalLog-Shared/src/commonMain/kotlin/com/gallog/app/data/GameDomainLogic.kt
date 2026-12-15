@@ -273,6 +273,55 @@ object GameDomainLogic {
     }
 
     /**
+     * Merges asynchronously enriched metadata/artwork ([enriched]) onto the [latest] in-memory
+     * game entry without overwriting any concurrent user edits (status, rating, review, playtime,
+     * play sessions, launcher bindings, or per-character route progress/favorites/notes).
+     */
+    fun mergeEnrichmentPreservingUserEdits(
+        latest: GameEntry,
+        enriched: GameEntry,
+        nowMs: Long
+    ): GameEntry {
+        val latestCharsById = latest.characters.associateBy { it.id }
+        val mergedCharacters = enriched.characters.map { ch ->
+            val cur = latestCharsById[ch.id]
+            if (cur != null) {
+                ch.copy(
+                    status = cur.status,
+                    isFavorite = cur.isFavorite,
+                    clearedDate = cur.clearedDate,
+                    note = cur.note,
+                    avatarUrl = cur.avatarUrl.ifBlank { ch.avatarUrl },
+                    category = cur.category ?: ch.category
+                )
+            } else {
+                ch
+            }
+        }
+        val mergedCharIds = mergedCharacters.map { it.id }.toSet()
+        val extraLatestChars = latest.characters.filterNot { it.id in mergedCharIds }
+        val finalChars = sortCharactersByCategory(mergedCharacters + extraLatestChars)
+
+        return latest.copy(
+            title = enriched.title.ifBlank { latest.title },
+            originalTitle = enriched.originalTitle.ifBlank { latest.originalTitle },
+            coverUrl = latest.coverUrl.ifBlank { enriched.coverUrl },
+            screenshots = latest.screenshots.ifEmpty { enriched.screenshots },
+            isAdult = latest.isAdult ?: enriched.isAdult,
+            brand = latest.brand.ifBlank { enriched.brand },
+            writers = latest.writers.ifEmpty { enriched.writers },
+            artists = latest.artists.ifEmpty { enriched.artists },
+            releaseDate = latest.releaseDate.ifBlank { enriched.releaseDate },
+            summary = enriched.summary.ifBlank { latest.summary },
+            tags = if (latest.tags.size >= enriched.tags.size) latest.tags else (latest.tags + enriched.tags).distinct().take(8),
+            sourceName = enriched.sourceName.ifBlank { latest.sourceName },
+            sourceUrl = latest.sourceUrl.ifBlank { enriched.sourceUrl },
+            characters = finalChars,
+            updatedAt = nowMs
+        )
+    }
+
+    /**
      * Returns characters the player has actually played (cleared or currently in progress),
      * ordered with favorite characters first, then cleared before in-progress.
      */

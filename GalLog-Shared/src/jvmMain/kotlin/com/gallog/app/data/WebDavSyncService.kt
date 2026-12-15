@@ -281,7 +281,7 @@ object WebDavSyncMerger {
  */
 class WebDavSyncService(
     private val client: OkHttpClient = defaultClient(),
-    private val userAgent: String = "GalLog-WebDAV/1.4 (https://github.com/kanleoxz/Gallog)"
+    private val userAgent: String = "GalLog-WebDAV/$GALLOG_VERSION (https://github.com/kanleoxz/Gallog)"
 ) {
 
     companion object {

@@ -10,7 +10,7 @@ plugins {
 }
 
 group = "com.gallog"
-version = "1.4.4"
+version = "1.4.5"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -65,7 +65,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "GalLog"
-            packageVersion = "1.4.4"
+            packageVersion = "1.4.5"
             description = "GalLog - Galgame Playtime & Route Manager"
             vendor = "GalLog"
             copyright = "Copyright (c) 2026 GalLog"
